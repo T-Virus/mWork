@@ -131,6 +131,7 @@ class TrayManager {
       { label: '打开主窗口', click: () => this.onAction('open-main') },
       { label: '设置', click: () => this.onAction('open-settings') },
       { label: '关于', click: () => this.onAction('open-about') },
+      { label: '预览全屏动画特效', click: () => this.onAction('preview-effect') },
       { type: 'separator' },
       {
         label: '退出',

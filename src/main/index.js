@@ -125,40 +125,78 @@ function showToast(text) {
 
 // ---------- 倒计时归零统一提示 ----------
 
+// 全屏动画特效：固定约 6 秒；场景 key -> 动画 key
+const EFFECT_TOTAL_MS = 6000;
+const EFFECT_ANIM = Object.freeze({
+  start: 'start', startPm: 'start', eye: 'eye', water: 'water',
+  sit: 'sit', end: 'end', overtimeEnd: 'end'
+});
+
+/** 免打扰/全屏抑制：不弹全屏特效，仅保留气泡 + 主窗口 toast */
+function isEffectSuppressed() {
+  return !engine || engine.mode === 'meeting' || engine.mode === 'focus' ||
+    engine.mode === 'rest' || engine.hasFreeze('idle');
+}
+
+/** 构造全屏特效载荷：scenes 为动画序列，texts 按动画 key 提供静态文案（非字幕弹幕） */
+function buildEffectPayload(keys, opts) {
+  const o = opts || {};
+  const scenes = [];
+  const texts = {};
+  for (const k of (keys && keys.length ? keys : ['eye'])) {
+    const anim = EFFECT_ANIM[k] || 'eye';
+    if (scenes.indexOf(anim) === -1) scenes.push(anim);
+    texts[anim] = (C.COPY.effect && C.COPY.effect[k]) || C.COPY.effect.eye;
+  }
+  return {
+    id: o.id || ('effect-' + Date.now()),
+    scenes,
+    texts,
+    totalMs: o.totalMs || EFFECT_TOTAL_MS,
+    sound: config.presentation.sound,
+    volume: config.presentation.volume
+  };
+}
+
+/** 护眼/补水/久坐（可能三合一）：特效结束按 auto_close / complete 口径推进引擎 */
+function showEffectForAlert(alert) {
+  const keys = alert.types.filter(t => C.TYPE_LABEL[t]);
+  const payload = buildEffectPayload(keys.length ? keys : ['eye'], { id: 'effect-' + alert.id });
+  windows.showEffect(payload, (action) => {
+    engine.resolve(action === 'complete' ? 'complete' : 'auto_close', alert.id);
+    tray.setState({ sitWarn: false });
+  });
+}
+
+/** 上班/下班等里程碑：纯展示，不写健康事件、不推进引擎计时 */
+function showEffectForScene(keys, id, opts) {
+  const o = opts || {};
+  windows.showEffect(buildEffectPayload(keys, { id, totalMs: o.totalMs || EFFECT_TOTAL_MS }), () => {});
+}
+
 /**
  * 所有「倒计时归零」的统一提示出口。
  *  - 托盘气泡 + 主窗口 toast 为必发通道，且不受 balloon 开关约束：到点必须可感知；
- *  - 下班/加班结束额外弹一个到点提醒弹窗（复用 alert 窗口的 notice 模式，不写健康事件）；
- *  - 免打扰(会议/专注/休息)/全屏抑制只走气泡+toast，尊重用户「不弹窗」的意图。
+ *  - 下班/加班结束额外播放全屏动画特效（完全替代右下角小弹窗，不写健康事件）；
+ *  - 免打扰(会议/专注/休息/空闲)/全屏抑制只走气泡+toast，尊重用户「不弹窗」的意图。
  */
 function notifyCountdownZero(kind, opts) {
   const copy = C.COPY.notice && C.COPY.notice[kind];
   if (!copy) return;
-  // 有 notice 弹窗时气泡尊重 balloon 开关；只有「免打扰抑制」这种没有弹窗的场景
-  // 才强制发气泡，保证每个归零点至少有一个可感知通道。
+  const suppressed = isEffectSuppressed();
   const balloonOn = !config || config.presentation.balloon !== false;
-  if (balloonOn || kind === 'suppressed') {
+  if (balloonOn || suppressed || kind === 'suppressed') {
     try { if (tray) tray.showMessage(copy.toast); } catch (e) { /* ignore */ }
   }
   if (windows) windows.sendToMain('toast', copy.toast);
   if (kind === 'suppressed' || !copy.title) return;
 
-  const id = 'notice-' + kind + '-' + Date.now();
-  const payload = {
-    id,
-    notice: true,
-    title: copy.title,
-    headline: copy.headline,
-    bodies: copy.bodies,
-    guides: copy.guides,
-    snoozeAllowed: false,
-    sound: config.presentation.sound,
-    volume: config.presentation.volume,
-    // 到期时间不能为 0，否则小结会一直等不到 notice 弹窗关闭
-    autoCloseSec: Math.max(30, Number(config.presentation.auto_close_sec) || 0)
-  };
   if (opts && opts.summaryAfter) scheduleSummaryAfterNotice(opts.isOvertimeEnd);
-  if (windows) windows.showAlert({ id, ts: Date.now(), types: [], notice: true }, payload);
+  if (suppressed) { noticeClosed(); return; }
+
+  const id = 'effect-' + kind + '-' + Date.now();
+  const payload = buildEffectPayload([kind === 'overtimeEnd' ? 'overtimeEnd' : 'end'], { id });
+  if (windows) windows.showEffect(payload, () => noticeClosed());
 }
 
 /** 小结延后到 notice 弹窗关闭；20 秒兜底，避免用户不点按钮时小结永不出现 */
@@ -350,11 +388,18 @@ let napWakeFired = false;
 let persistTick = 0;
 let lastTickWorkday = scheduler.workdayOf(Date.now());
 let cachedAfternoonEnd = 0; // 下班时刻缓存，仅在跨天/改作息/改加班时刷新
+let cachedWorkStarts = { am: 0, pm: 0 }; // 上午/下午开工时刻缓存
+const workStartShown = new Set(); // 已播放过「上班」特效的 workday:am|pm
 
 function refreshAfternoonEnd() {
-  const afternoon = scheduler.buildSegments(config.schedule, engine.workday, 0)
-    .find(s => s.name === 'afternoon');
+  const segs = scheduler.buildSegments(config.schedule, engine.workday, 0);
+  const afternoon = segs.find(s => s.name === 'afternoon');
+  const morning = segs.find(s => s.name === 'morning');
   cachedAfternoonEnd = afternoon ? afternoon.end : 0;
+  cachedWorkStarts = {
+    am: morning ? morning.start : 0,
+    pm: afternoon ? afternoon.start : 0
+  };
 }
 
 /**
@@ -379,6 +424,34 @@ function offWorkInfo(now) {
   return { ...info, overtime: engine.overtimeHours > 0 };
 }
 
+let bootEffectChecked = false;
+
+/** 上班特效：到点触发；工作时段中途才启动应用时补播一次 */
+function maybePlayWorkStartEffect(wd, now) {
+  if (engine.isRestDay || isEffectSuppressed()) return;
+  if (!cachedWorkStarts.am || (cachedAfternoonEnd && now >= cachedAfternoonEnd)) return;
+  const WINDOW = 5 * 60 * 1000;
+  if (!bootEffectChecked) {
+    bootEffectChecked = true;
+    if (now - cachedWorkStarts.am >= WINDOW) {
+      workStartShown.add(wd + ':am');
+      showEffectForScene(['start'], 'effect-' + wd + ':am');
+      return;
+    }
+  }
+  const marks = [
+    { key: wd + ':am', ts: cachedWorkStarts.am, scenes: ['start'] },
+    { key: wd + ':pm', ts: cachedWorkStarts.pm, scenes: ['startPm'] }
+  ];
+  for (const m of marks) {
+    if (m.ts && !workStartShown.has(m.key) && now >= m.ts && now - m.ts < WINDOW) {
+      workStartShown.add(m.key);
+      showEffectForScene(m.scenes, 'effect-' + m.key);
+      break;
+    }
+  }
+}
+
 function startTick() {
   if (tickTimer) clearInterval(tickTimer);
   refreshAfternoonEnd();
@@ -393,8 +466,13 @@ function startTick() {
         offWorkFired = false;
         offWorkReachedFired = false;
         napWakeFired = false;
+        workStartShown.clear();
+        bootEffectChecked = false;
         refreshAfternoonEnd();
       }
+      // 上班到点：上午开工 / 午休后下午开工，每工作日各一次全屏动画。
+      // 工作时段中途才启动应用时补播一次，避免整天都看不到「上班」特效。
+      maybePlayWorkStartEffect(wd, now);
       // 下班倒计时归零：无论当日是否延长加班，都先给一次明确的到点提示。
       // 小结按原口径延后（加班中推迟到加班结束），并串行到 notice 弹窗关闭后，
       // 避免到点提示与小结窗口同时抢焦点。
@@ -453,6 +531,14 @@ function startTick() {
 
 function registerIPC() {
   ipcMain.handle('alert:get-payload', () => windows.getPendingPayload());
+  ipcMain.handle('effect:get-payload', () => windows.getPendingEffectPayload());
+  ipcMain.handle('effect:close', (e, action, id) => {
+    const cur = windows.getPendingEffectPayload();
+    // 已被替换/关闭的旧特效窗口发来的请求必须忽略，否则会误关当前新特效
+    if (!cur || (id && cur.id !== id)) return false;
+    windows.closeEffect(action, id);
+    return true;
+  });
   ipcMain.on('alert-hover', (e, paused) => {
     windows.setHover(paused);
     // 引擎层兜底计时与窗口层同步暂停，避免悬停阅读时状态被提前清空
@@ -516,8 +602,13 @@ function registerIPC() {
     app.setLoginItemSettings({ openAtLogin: !!config.system.autostart });
     engine.rebuild();
     refreshAfternoonEnd();
-    // 改了作息后，若新的下班时刻尚未到达，允许再次给一次到点提示
-    if (scheduleChanged) offWorkReachedFired = Date.now() >= cachedAfternoonEnd;
+    // 改了作息后，若新的下班时刻尚未到达，允许再次给一次到点提示；
+    // 上班特效按新作息重新判定
+    if (scheduleChanged) {
+      offWorkReachedFired = Date.now() >= cachedAfternoonEnd;
+      workStartShown.clear();
+      bootEffectChecked = false;
+    }
     if (tray) tray.setState({}); // 加班步长变更需立即重建托盘菜单
     if (scheduleChanged) showToast(C.COPY.toast.scheduleUpdated);
     return { ok: true, config };
@@ -578,6 +669,7 @@ function registerIPC() {
       event: 'manual_water',
       value
     });
+    showEffectForScene(['water'], 'effect-manual-water-ml');
     return todayStats();
   });
 
@@ -589,6 +681,7 @@ function registerIPC() {
       event: 'complete',
       value: type === 'water' ? config.cup_ml : null
     });
+    if (C.TYPE_LABEL[type]) showEffectForScene([type], 'effect-manual-' + type);
     return todayStats();
   });
 
@@ -726,8 +819,8 @@ function newEngine() {
           notifyCountdownZero('suppressed');
           return;
         }
-        const payload = buildAlertPayload(alert);
-        windows.showAlert(alert, payload);
+        // 常规提醒（护眼/补水/久坐，可能三合一）统一改为全屏动画特效
+        showEffectForAlert(alert);
       });
     },
     onStateChange: (state) => { storage.log('info', 'engine.state', { state }); },
@@ -757,19 +850,27 @@ function onTrayAction(action, value) {
     case 'mode':
       applyMode((value === 'focus' || value === 'meeting') && engine.mode === value ? 'normal' : value);
       break;
+    case 'preview-effect':
+      // 手动预览：五场景轮播，时长放宽到 10 秒便于逐个看清
+      showEffectForScene(['start', 'eye', 'water', 'sit', 'end'], 'effect-preview', { totalMs: 10000 });
+      break;
     case 'manual-water':
       storage.appendEvent({
         ts: new Date().toISOString(), workday: engine.workday,
         type: 'water', event: 'manual_water', value: config.cup_ml
       });
+      showEffectForScene(['water'], 'effect-manual-water');
       break;
     case 'manual-eye':
-    case 'manual-sit':
+    case 'manual-sit': {
+      const t = action === 'manual-eye' ? 'eye' : 'sit';
       storage.appendEvent({
         ts: new Date().toISOString(), workday: engine.workday,
-        type: action === 'manual-eye' ? 'eye' : 'sit', event: 'complete', value: null
+        type: t, event: 'complete', value: null
       });
+      showEffectForScene([t], 'effect-manual-' + t);
       break;
+    }
     case 'overtime': engine.setOvertime(value); tray.setState({ overtime: true }); break;
     case 'overtime-end': engine.endOvertime(); tray.setState({ overtime: false }); triggerSummary(true); break;
     case 'quit': app.quit(); break;

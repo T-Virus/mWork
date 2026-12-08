@@ -135,6 +135,16 @@ const COPY = Object.freeze({
     suppressed: {
       toast: '提醒已到点（当前为免打扰/全屏，未弹窗）'
     }
+  },
+  // 全屏动画特效文案（纯图形动画，非字幕弹幕）
+  effect: {
+    start:      { badge: '开 工',   title: '上班啦',   sub: '新的一天，先喝口水，坐直一点，慢慢进入节奏' },
+    startPm:    { badge: '下 午 场', title: '下午开工', sub: '午休结束，起身舒展一下，再接再厉' },
+    eye:        { badge: '护 眼',   title: '该护眼了', sub: '看向 6 米外的远处，保持 20 秒，多眨几次眼' },
+    water:      { badge: '补 水',   title: '喝点水吧', sub: '小口慢饮 100–200 ml，别一次猛灌' },
+    sit:        { badge: '起 身',   title: '站起来啦', sub: '活动肩颈、腰背与手腕，走动 1–2 分钟' },
+    end:        { badge: '收 工',   title: '下班啦',   sub: '今天辛苦了，起身活动一下，慢慢切换回休息' },
+    overtimeEnd:{ badge: '加 班 结 束', title: '加班结束', sub: '长时间伏案后，给眼睛和腰背一点放松时间' }
   }
 });
 

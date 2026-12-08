@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>健康提醒</title>
+  <link rel="stylesheet" href="effect.css">
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <div class="veil"></div>
+
+  <div class="center">
+    <div class="badge" id="badge">健康提醒</div>
+    <h1 id="scene-title">护眼时间</h1>
+    <p id="scene-sub">请看向远处，放松一下双眼</p>
+    <div class="dots" id="scene-dots"></div>
+  </div>
+
+  <div class="bottom">
+    <div class="hint" id="hint">点击任意处或按 ESC 跳过 · 空格键完成打卡</div>
+    <div class="progress"><i id="bar"></i></div>
+  </div>
+
+  <script src="effect.js"></script>
+</body>
+</html>

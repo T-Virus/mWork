@@ -22,6 +22,11 @@ class WindowManager {
     this.hoverPaused = false;
     this.idleCloseTimer = null;
     this.pendingPage = 'home';
+    // 全屏动画特效窗口状态
+    this.effectWindow = null;
+    this.effectTimer = null;
+    this.effectCloseCb = null;
+    this.pendingEffectPayload = null;
   }
 
   rendererFile(name) {
@@ -236,6 +241,75 @@ class WindowManager {
   /** 供渲染层主动拉取，消除 ready-to-show 推送时序竞争 */
   getPendingPayload() { return this.pendingPayload || null; }
 
+  // ---------- 全屏动画特效 ----------
+
+  /**
+   * 覆盖主屏的全屏动画窗口（替代右下角小弹窗）。
+   * 主进程持有硬兜底定时器：即使渲染层异常卡死，也一定会在
+   * totalMs + 2.5s 后强制关闭，避免全屏遮罩长期挡住用户操作。
+   */
+  showEffect(payload, onClose) {
+    // 若上一个特效仍在，先以 auto 口径结束它（触发其 close 回调 resolve 引擎，
+    // 避免 activeAlert 悬挂）；回调里带旧 id，不会误关本次新窗口。
+    if (this.effectWindow) this.closeEffect('auto', this.pendingEffectPayload && this.pendingEffectPayload.id);
+    this.pendingEffectPayload = payload;
+    this.effectCloseCb = typeof onClose === 'function' ? onClose : null;
+    const b = screen.getPrimaryDisplay().bounds;
+    const win = new BrowserWindow({
+      x: b.x, y: b.y, width: b.width, height: b.height,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false, movable: false, minimizable: false, maximizable: false,
+      closable: true, fullscreenable: true, skipTaskbar: true,
+      focusable: true, alwaysOnTop: true, hasShadow: false,
+      enableLargerThanScreen: true,
+      icon: this.icon,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload-effect.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false
+      }
+    });
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.loadFile(this.rendererFile('effect.html'));
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return;
+      // Windows 会把普通无边框窗口裁剪到工作区（少掉任务栏高度），
+      // 用原生全屏模式真正铺满整块屏幕；ESC/点击/自动结束仍由渲染层与主进程兜底负责。
+      try { win.setBounds(b); } catch (e) { /* ignore */ }
+      try { win.setFullScreen(true); } catch (e) { /* ignore */ }
+      win.show();
+      win.focus();
+      win.moveTop();
+      win.webContents.send('effect-payload', payload);
+    });
+    win.on('closed', () => { if (this.effectWindow === win) this.effectWindow = null; });
+    this.effectWindow = win;
+    const totalMs = Math.max(1500, Number(payload && payload.totalMs) || 6000);
+    this.effectTimer = setTimeout(() => this.closeEffect('auto', payload && payload.id), totalMs + 2500);
+    return win;
+  }
+
+  /** action: 'complete' 表示用户按空格完成打卡；其余为 skip/auto */
+  closeEffect(action, id, silent) {
+    if (this.effectTimer) { clearTimeout(this.effectTimer); this.effectTimer = null; }
+    const cb = this.effectCloseCb;
+    this.effectCloseCb = null;
+    const win = this.effectWindow;
+    this.effectWindow = null;
+    this.pendingEffectPayload = null;
+    if (win && !win.isDestroyed()) {
+      try { win.destroy(); } catch (e) { /* ignore */ }
+    }
+    if (!silent && cb) {
+      try { cb(action || 'auto', id); } catch (e) { /* ignore */ }
+    }
+  }
+
+  getPendingEffectPayload() { return this.pendingEffectPayload; }
+
   // ---------- 下班小结窗口 ----------
 
   showSummary(summary) {
@@ -297,11 +371,21 @@ class WindowManager {
         if (wasOnTop) { try { win.setAlwaysOnTop(false); } catch (e) { /* ignore */ } }
       }
     }
+    // 全屏特效会整屏遮挡原生对话框：先临时隐藏，取消退出后原样恢复
+    const fx = this.effectWindow;
+    let fxWasVisible = false;
+    if (fx && !fx.isDestroyed() && fx.isVisible()) {
+      fxWasVisible = true;
+      try { fx.hide(); } catch (e) { /* ignore */ }
+    }
     return () => {
       for (const { win, wasOnTop } of saved) {
         if (win && !win.isDestroyed() && wasOnTop) {
           try { win.setAlwaysOnTop(true, 'floating'); } catch (e) { /* ignore */ }
         }
+      }
+      if (fxWasVisible && fx && !fx.isDestroyed()) {
+        try { fx.show(); fx.moveTop(); } catch (e) { /* ignore */ }
       }
     };
   }

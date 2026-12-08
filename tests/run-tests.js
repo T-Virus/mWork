@@ -737,5 +737,31 @@ test('到点提示 notice：渲染层与 IPC 都不写健康事件', () => {
   assert.ok(/isNotice \? true : engine\.resolve/.test(idx), 'IPC 收到 notice 动作时不得 resolve 引擎');
 });
 
+// 全屏动画特效：五时机覆盖、替代小弹窗、关闭通道安全
+test('全屏动画特效：五时机覆盖、替代小弹窗、关闭通道安全', () => {
+  const fs = require('fs');
+  const root = path.join(__dirname, '..');
+  const idx = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  const win = fs.readFileSync(path.join(root, 'src/main/windows.js'), 'utf8');
+  const fx = fs.readFileSync(path.join(root, 'src/renderer/effect.js'), 'utf8');
+  const pre = fs.readFileSync(path.join(root, 'src/main/preload-effect.js'), 'utf8');
+  const a = idx.indexOf('onAlert: (alert) =>');
+  const b = idx.indexOf('onStateChange:', a);
+  const onAlert = a >= 0 && b > a ? idx.slice(a, b) : '';
+  assert.ok(/showEffectForAlert\(alert\)/.test(idx) && !/windows\.showAlert\(/.test(onAlert),
+    '护眼/补水/久坐必须改为全屏特效且不再弹右下角小窗');
+  assert.ok(/maybePlayWorkStartEffect\(wd, now\)/.test(idx), '上班需要独立触发');
+  assert.ok(/notifyCountdownZero\('offwork'/.test(idx) && /notifyCountdownZero\('overtimeEnd'/.test(idx),
+    '下班/加班结束需要到点特效');
+  assert.ok(/const api = window\.effectAPI/.test(fx) && !/const effectAPI\s*=/.test(fx) &&
+    /exposeInMainWorld\('effectAPI'/.test(pre),
+    '局部别名不得与 contextBridge 全局同名，否则整段脚本不执行');
+  assert.ok(/cur\.id !== id/.test(idx) && /totalMs \+ 2500/.test(win) &&
+    /engine\.resolve\(action === 'complete' \? 'complete' : 'auto_close'/.test(idx),
+    '关闭通道需防误关、有硬兜底、且按口径 resolve 引擎');
+  assert.ok(/fx\.hide\(\)/.test(win) && /fx\.show\(\)/.test(win),
+    '退出确认框需临时隐藏全屏特效，避免按钮看得见点不动');
+});
+
 console.log('\n=== 结果：' + passed + ' 通过 / ' + failed + ' 失败 ===\n');
 process.exit(failed > 0 ? 1 : 0);

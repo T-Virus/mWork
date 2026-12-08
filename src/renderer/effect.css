@@ -1,0 +1,69 @@
+'use strict';
+
+/* 全屏动画特效样式：深色沉浸式遮罩，纯图形动画在 canvas 上绘制，
+ * 居中只放静态标题/副标题，不做任何滚动文字（字幕弹幕）。 */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  overflow: hidden; background: transparent;
+  font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  -webkit-user-select: none; user-select: none; cursor: default;
+}
+#stage { position: fixed; inset: 0; display: block; }
+.veil {
+  position: fixed; inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 46%, rgba(20, 34, 48, .30) 0%, rgba(6, 12, 22, .82) 62%, rgba(3, 7, 14, .94) 100%);
+  pointer-events: none;
+}
+.center {
+  position: fixed; left: 0; right: 0; top: 42%;
+  transform: translateY(-50%);
+  text-align: center; pointer-events: none;
+  padding: 0 8vw;
+}
+.badge {
+  display: inline-block; margin-bottom: 22px;
+  padding: 5px 18px; border-radius: 999px;
+  border: 1px solid var(--accent, #4fd1a5);
+  color: var(--accent, #4fd1a5);
+  font-size: 13px; letter-spacing: 4px; font-weight: 600;
+  background: rgba(255, 255, 255, .04);
+  animation: badge-in .6s ease both;
+}
+.center h1 {
+  margin: 0 0 16px; font-size: clamp(40px, 6.2vw, 92px);
+  font-weight: 800; letter-spacing: 6px; line-height: 1.15;
+  color: #fff; text-shadow: 0 0 42px var(--accent, #4fd1a5);
+  animation: title-in .7s cubic-bezier(.2, .9, .3, 1) both;
+}
+.center p {
+  margin: 0; font-size: clamp(14px, 1.55vw, 22px);
+  color: rgba(233, 244, 251, .86); letter-spacing: 1.5px;
+  animation: title-in .8s .08s ease both;
+}
+.dots { margin-top: 26px; display: flex; justify-content: center; gap: 9px; }
+.dots i {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: rgba(255, 255, 255, .26); transition: all .35s ease;
+}
+.dots i.on { width: 26px; border-radius: 4px; background: var(--accent, #4fd1a5); }
+.bottom {
+  position: fixed; left: 0; right: 0; bottom: 42px;
+  text-align: center; pointer-events: none;
+}
+.hint {
+  font-size: 12.5px; letter-spacing: 1.2px;
+  color: rgba(220, 234, 245, .55); margin-bottom: 16px;
+}
+.progress {
+  width: min(360px, 52vw); height: 3px; margin: 0 auto;
+  background: rgba(255, 255, 255, .14); border-radius: 3px; overflow: hidden;
+}
+.progress i {
+  display: block; height: 100%; width: 0%;
+  background: var(--accent, #4fd1a5); border-radius: 3px;
+  box-shadow: 0 0 12px var(--accent, #4fd1a5);
+}
+@keyframes badge-in { from { opacity: 0; transform: translateY(-12px); } to { opacity: 1; transform: none; } }
+@keyframes title-in { from { opacity: 0; transform: translateY(18px) scale(.97); } to { opacity: 1; transform: none; } }
