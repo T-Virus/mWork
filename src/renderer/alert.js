@@ -1,6 +1,10 @@
 'use strict';
 
-const alertAPI = window.alertAPI;
+// 注意：局部变量名不可与 contextBridge 暴露的全局属性同名。
+// `const alertAPI = window.alertAPI` 会与不可配置的 window.alertAPI 冲突，
+// 触发 "Identifier 'alertAPI' has already been declared"，导致整段脚本不执行
+// （文案空白、按钮点击失效）。其余渲染层统一用 `api` 作为局部别名。
+const api = window.alertAPI;
 const $ = s => document.querySelector(s);
 
 let dragging = false;
@@ -45,10 +49,15 @@ function playChime(sound, volume) {
 }
 
 let renderedId = null;
+let noticeMode = false;
 
 function renderPayload(p) {
   if (!p || p.id === renderedId) return; // 推送与拉取都会到达，只渲染一次
   renderedId = p.id;
+  // notice = 倒计时归零到点提示（下班/加班结束）：只展示文案，
+  // 不显示稍后/跳过/静音，主按钮为「知道了」，点击不写健康事件。
+  noticeMode = !!p.notice;
+  document.body.classList.toggle('notice', noticeMode);
   playChime(p.sound, p.volume);
   $('#alert-title').textContent = p.headline || p.title || '健康提醒';
   const lines = [];
@@ -64,11 +73,14 @@ function renderPayload(p) {
   const snooze = $('#btn-snooze');
   snooze.disabled = !p.snoozeAllowed;
   snooze.title = p.snoozeAllowed ? '' : '同一周期内最多稍后 2 次';
+  const primary = $('#btn-primary');
+  if (primary) primary.textContent = noticeMode ? '知道了' : '已完成';
+  document.querySelectorAll('[data-normal-only]').forEach(b => { b.hidden = noticeMode; });
 }
 
-alertAPI.onPayload(renderPayload);
+api.onPayload(renderPayload);
 // 主动拉取兜底：即使推送在监听注册前发出，也能拿到当前弹窗载荷
-alertAPI.getPayload().then(renderPayload).catch(() => {});
+api.getPayload().then(renderPayload).catch(() => {});
 
 function escapeHtml(s) {
   return String(s == null ? '' : s)
@@ -90,23 +102,23 @@ window.addEventListener('mousemove', e => {
   const dy = e.screenY - lastY;
   lastX = e.screenX;
   lastY = e.screenY;
-  alertAPI.drag(dx, dy);
+  api.drag(dx, dy);
 });
 window.addEventListener('mouseup', () => { dragging = false; });
 
 // 鼠标悬停时暂停自动关闭计时
-document.addEventListener('mouseenter', () => alertAPI.hover(true));
-document.addEventListener('mouseleave', () => alertAPI.hover(false));
+document.addEventListener('mouseenter', () => api.hover(true));
+document.addEventListener('mouseleave', () => api.hover(false));
 
 document.querySelectorAll('[data-action]').forEach(btn => {
   btn.addEventListener('click', async () => {
-    const action = btn.dataset.action;
+    const action = noticeMode ? 'notice_close' : btn.dataset.action;
     if (action === 'mute') {
-      await alertAPI.mute();
+      await api.mute();
       // 静音属于全局操作，随后关闭本次弹窗
-      await alertAPI.action('skip');
+      await api.action('skip');
     } else {
-      await alertAPI.action(action);
+      await api.action(action);
     }
   });
 });

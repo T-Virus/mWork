@@ -334,22 +334,32 @@ class TimerEngine {
     }
 
     if (this.state === TIMER_STATES.FROZEN || this.state === TIMER_STATES.IDLE) {
-      // 冻结期间：专注模式下静默记录到点次数
-      if (this.mode === 'focus' && !this.activeAlert) {
+      // 冻结期间：专注模式静默记录到点次数；静音/会议这类"人在 but 暂不打扰"
+      // 的临时冻结按续跑逐点推进，避免解冻后一堆过期网格点合并成三合一集中补弹。
+      // 空闲(idle)/午休(lunch)有专门的 leaveIdle / 重锚逻辑，必须排除以免二次推进。
+      const transientFreeze = this.freezeReasons.has('mute') || this.freezeReasons.has('meeting');
+      if (!this.activeAlert && (this.mode === 'focus' || transientFreeze)) {
+        let suppressedDue = false;
         for (const type of TYPES) {
           const t = this.timers[type];
           if (t.enabled && t.nextTime !== null && t.nextTime <= now) {
-            this.silentCount++;
+            if (this.mode === 'focus') this.silentCount++;
             this._advance(t, 'skip', now, true);
+            suppressedDue = true;
           }
         }
+        // 免打扰期间约定网格点照样归零：不弹窗，但必须留一次可感知提示，
+        // 否则会议/专注/静音下「所有倒计时都需要提示」会完全静默。
+        // 复用 onMessage 通道（托盘气泡 + 主窗口 toast），不写健康事件、不推进统计。
+        if (suppressedDue) this.onMessage('提醒已到点（免打扰中，未弹窗）');
       }
       return;
     }
 
     if (this.activeAlert) {
-      // 自动关闭由窗口层回调；此处仅兜底超时
-      if (this.activeAlert.expiresAt && now >= this.activeAlert.expiresAt) {
+      // 自动关闭由窗口层回调；此处仅兜底超时（悬停时窗口层已暂停，引擎同步暂停）
+      if (this.activeAlert.expiresAt && this.activeAlert.hoverPausedAt === undefined &&
+          now >= this.activeAlert.expiresAt) {
         this._expireActiveAlert('auto_close');
       }
       return;
@@ -517,6 +527,24 @@ class TimerEngine {
     if (!this.activeAlert) return;
     const id = this.activeAlert.id;
     this.resolve(action, id);
+  }
+
+  /**
+   * 弹窗自动关闭的悬停暂停：窗口层与引擎层各有一套到期计时，
+   * 必须同步暂停，否则用户悬停阅读时窗口层停表、引擎层却按绝对时间
+   * 到期清空 activeAlert，导致弹窗仍在但"已完成"点击失效。
+   */
+  setAlertHoverPaused(paused) {
+    const a = this.activeAlert;
+    if (!a || !a.expiresAt) return;
+    const now = Date.now();
+    if (paused && a.hoverPausedAt === undefined) {
+      a.hoverPausedAt = now;
+    } else if (!paused && a.hoverPausedAt !== undefined) {
+      const pausedMs = now - a.hoverPausedAt;
+      a.expiresAt += pausedMs;
+      delete a.hoverPausedAt;
+    }
   }
 
   _advance(t, action, now, silent = false) {

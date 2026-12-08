@@ -96,7 +96,30 @@ function lunchInterval(config, workday) {
  * @param {number} overtimeHours 当日加班延长小时数
  */
 function computeDayStats(events, config, workday, overtimeHours = 0) {
-  const segments = buildSegments(config.schedule, workday, overtimeHours);
+  // 加班时长一律从当日事件推导，外部 overtimeHours 仅在"今天正在加班且未闭合"时兜底。
+  // 这样查询历史日时不会被"今天正在加班"的引擎状态污染，所有调用点口径一致。
+  let overtimeMin = 0;
+  let otStart = null;
+  for (const e of events) {
+    const ts = new Date(e.ts).getTime();
+    if (e.event === 'overtime_start') otStart = ts;
+    else if (e.event === 'overtime_end' && otStart !== null) {
+      overtimeMin += (ts - otStart) / MIN;
+      otStart = null;
+    }
+  }
+  if (otStart !== null) {
+    // 未闭合加班：只认外部传入的实时加班时长（今天正在加班时由引擎给出）。
+    // 绝不能用 Date.now() - otStart 兜底：历史日一条未闭合 start 会被算成
+    // "从那天到现在"的巨大值（实测 30 天 → 43116 分钟），污染统计页与趋势。
+    // 历史日外部传 0，未闭合段按 0 处理，保守且不污染。
+    overtimeMin += Math.max(0, Number(overtimeHours) || 0) * 60;
+  }
+  if (overtimeMin === 0 && (Number(overtimeHours) || 0) > 0) overtimeMin = overtimeHours * 60;
+
+  // 工作段按实际加班时长构建，保证 work_min 与 overtime_min 口径一致
+  const effectiveOtHours = overtimeMin > 0 ? overtimeMin / 60 : 0;
+  const segments = buildSegments(config.schedule, workday, effectiveOtHours);
   const workSegments = segments.filter(s => s.name !== 'overtime');
   const otSegment = segments.find(s => s.name === 'overtime');
 
@@ -112,9 +135,7 @@ function computeDayStats(events, config, workday, overtimeHours = 0) {
   let snoozeCnt = 0;
   let autoCloseCnt = 0;
   let idleDiscardCnt = 0;
-  let overtimeMin = 0;
 
-  let otStart = null;
   for (const e of events) {
     const ts = new Date(e.ts).getTime();
     if (e.type === 'water' && e.event === 'complete') waterMl += Number(e.value) || 0;
@@ -125,14 +146,7 @@ function computeDayStats(events, config, workday, overtimeHours = 0) {
     if (e.event === 'snooze') snoozeCnt++;
     if (e.event === 'auto_close') autoCloseCnt++;
     if (e.event === 'idle_discard') idleDiscardCnt++;
-    if (e.event === 'overtime_start') otStart = ts;
-    if (e.event === 'overtime_end' && otStart !== null) {
-      overtimeMin += (ts - otStart) / MIN;
-      otStart = null;
-    }
   }
-  if (otStart !== null && otSegment) overtimeMin += (Math.min(otSegment.end, Date.now()) - otStart) / MIN;
-  if (overtimeMin === 0 && overtimeHours > 0) overtimeMin = overtimeHours * 60;
 
   // --- 最长连续久坐：以起身完成/段起点/段末切分，空闲不打断但不计入 ---
   let maxSitMin = 0;

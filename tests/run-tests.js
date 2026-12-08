@@ -518,5 +518,224 @@ test('下班倒计时：清晨上班前进度不为负', () => {
   assert.ok(r.remainSec > 0);
 });
 
+test('下班小结触发：休息日不弹、加班期间不弹、已弹不重复', () => {
+  const end = scheduler.dateAt('2026-12-08', 18 * 60);
+  const at19 = end + 60000;
+  // 工作日 18:00 后应触发
+  assert.strictEqual(scheduler.shouldFireOffWorkSummary({
+    isRestDay: false, offWorkFired: false, overtimeHours: 0,
+    nowTs: at19, afternoonEnd: end
+  }), true);
+  // 休息日：即使到点也不弹（无工作记录）
+  assert.strictEqual(scheduler.shouldFireOffWorkSummary({
+    isRestDay: true, offWorkFired: false, overtimeHours: 0,
+    nowTs: at19, afternoonEnd: end
+  }), false);
+  // 加班期间：推迟到加班结束
+  assert.strictEqual(scheduler.shouldFireOffWorkSummary({
+    isRestDay: false, offWorkFired: false, overtimeHours: 1,
+    nowTs: at19, afternoonEnd: end
+  }), false);
+  // 已弹过：不重复
+  assert.strictEqual(scheduler.shouldFireOffWorkSummary({
+    isRestDay: false, offWorkFired: true, overtimeHours: 0,
+    nowTs: at19, afternoonEnd: end
+  }), false);
+  // 未到点：不弹
+  assert.strictEqual(scheduler.shouldFireOffWorkSummary({
+    isRestDay: false, offWorkFired: false, overtimeHours: 0,
+    nowTs: end - 1, afternoonEnd: end
+  }), false);
+});
+
+test('弹窗悬停暂停：窗口层停表时引擎兜底不提前清空 activeAlert', () => {
+  const ev = [];
+  let alert = null;
+  const e = new TimerEngine({ config: JSON.parse(JSON.stringify(cfg)), onEvent: x => ev.push(x), onAlert: a => { alert = a; } });
+  const t0 = Date.parse('2026-12-08T09:00:00');
+  e.now = t0; e.lastTick = t0; e.rebuild();
+  e.now = t0 + 21 * 60000; e.lastTick = e.now; e.tick(e.now);
+  assert.ok(alert && e.activeAlert, '护眼提醒应触发');
+  // 用户悬停：窗口层与引擎层同步暂停
+  e.setAlertHoverPaused(true);
+  e.now = t0 + 26 * 60000; e.lastTick = e.now; e.tick(e.now);
+  assert.ok(e.activeAlert, '悬停超过自动关闭时间后 activeAlert 应仍在');
+  assert.strictEqual(ev.filter(x => x.event === 'auto_close').length, 0, '不应写出 auto_close');
+  // 用户此刻点完成：应成功记录
+  assert.strictEqual(e.resolve('complete', alert.id), true, '悬停后点完成应生效');
+  const done = ev.filter(x => x.event === 'complete');
+  assert.strictEqual(done.length, 1, '应恰好记录一次完成');
+  // 离开悬停后过期时间顺延，仍不误触发
+  e.setAlertHoverPaused(false);
+  assert.strictEqual(e.activeAlert, null);
+});
+
+test('静音冻结：期间到点逐点续跑，解冻后不集中补弹三合一', () => {
+  const ev = [];
+  let alert = null;
+  const e = new TimerEngine({ config: JSON.parse(JSON.stringify(cfg)), onEvent: x => ev.push(x), onAlert: a => { alert = a; } });
+  const t0 = Date.parse('2026-12-08T09:00:00');
+  e.now = t0; e.lastTick = t0; e.rebuild();
+  e.addFreeze('mute');
+  // 静音跨越 09:20/09:30/09:45 三个网格点
+  for (const m of [21, 31, 46]) {
+    e.now = t0 + m * 60000; e.lastTick = e.now; e.tick(e.now);
+  }
+  assert.strictEqual(alert, null, '静音期间不应弹窗');
+  // 解冻后下一秒：各计时器应已续跑到未来，不出现过期点合并补弹
+  e.removeFreeze('mute');
+  e.now = t0 + 47 * 60000; e.lastTick = e.now; e.tick(e.now);
+  assert.strictEqual(alert, null, '解冻瞬间不应集中补弹');
+  for (const type of ['eye', 'water', 'sit']) {
+    assert.ok(e.timers[type].nextTime === null || e.timers[type].nextTime > e.now,
+      type + ' 的 nextTime 应在未来');
+  }
+});
+
+// FR: 卡片倒计时按约定周期网格计算，不超过各自周期（修复补水 57:20 > 30 分钟）
+test('卡片倒计时按约定网格且封顶一个周期', () => {
+  const cfg = JSON.parse(JSON.stringify(C.DEFAULT_CONFIG));
+  cfg.schedule = { am_start: '08:30', am_end: '11:20', pm_start: '14:00', pm_end: '17:40' };
+  // 截图时刻 16:02:40：补水应显示到下一网格 16:30 = 27:20，而非 57:20
+  const now = Date.parse('2026-12-08T16:02:40');
+  const c = scheduler.displayCountdowns(cfg.schedule, '2026-12-08', now);
+  assert.ok(c.water <= 30 * 60 && c.water > 0, '补水倒计时应在 (0, 30min] 内，实际=' + c.water);
+  assert.ok(c.eye <= 20 * 60 && c.eye > 0, '护眼倒计时应在 (0, 20min] 内');
+  assert.ok(c.sit <= 45 * 60 && c.sit > 0, '久坐倒计时应在 (0, 45min] 内');
+  // 恰好在网格点上：倒计时回到一个完整周期
+  const onGrid = scheduler.displayCountdowns(cfg.schedule, '2026-12-08',
+    Date.parse('2026-12-08T16:00:00'));
+  assert.strictEqual(onGrid.water, 30 * 60, '16:00 网格点补水应显示满 30:00');
+  // 下班后无非空倒计时
+  const after = scheduler.displayCountdowns(cfg.schedule, '2026-12-08',
+    Date.parse('2026-12-08T18:00:00'));
+  assert.strictEqual(after.water, null, '下班后补水倒计时应为空');
+  assert.strictEqual(after.eye, null);
+});
+
+// FR: 加班时长从事件推导，历史日不被"今天正在加班"的引擎状态污染
+test('历史日统计不被当前加班状态污染，加班口径统一', () => {
+  const cfg = JSON.parse(JSON.stringify(C.DEFAULT_CONFIG));
+  const hist = '2026-12-01';
+  const plain = [{ ts: hist + 'T10:00:00', workday: hist, type: 'water', event: 'complete', value: 200 }];
+  // 查询历史日时外部加班参数应为 0；即便误传，也无事件时才会兜底
+  const clean = stats.computeDayStats(plain, cfg, hist, 0);
+  assert.strictEqual(clean.overtime_min, 0, '无加班事件的历史日加班时长应为 0');
+  assert.strictEqual(clean.work_min, 450, '工作时长为上午+下午纯时段');
+
+  // 历史加班日：有 start/end 事件，不依赖外部参数即可推导
+  const otEvents = [
+    { ts: hist + 'T18:00:00', workday: hist, type: 'system', event: 'overtime_start' },
+    { ts: hist + 'T19:30:00', workday: hist, type: 'system', event: 'overtime_end' }
+  ];
+  const derived = stats.computeDayStats(otEvents, cfg, hist, 0);
+  assert.strictEqual(derived.overtime_min, 90, '加班时长应从事件推导为 90 分钟');
+  assert.strictEqual(derived.work_min, 540, 'work_min 应含加班段：450+90');
+  // 外部参数与事件不一致时以事件为准（事件是真实记录）
+  const withStaleParam = stats.computeDayStats(otEvents, cfg, hist, 5);
+  assert.strictEqual(withStaleParam.overtime_min, 90, '事件已闭合时忽略外部加班参数');
+
+  // 今天加班中：start 未闭合，用外部加班时长兜底
+  const today = '2026-12-08';
+  const ongoing = [{ ts: today + 'T18:00:00', workday: today, type: 'system', event: 'overtime_start' }];
+  const ongoingStats = stats.computeDayStats(ongoing, cfg, today, 2);
+  assert.strictEqual(ongoingStats.overtime_min, 120, '未闭合加班用外部时长兜底为 120 分钟');
+});
+
+// FR: 加班时段内卡片倒计时仍按加班网格显示，不提前消失
+test('加班时段卡片倒计时含加班网格且封顶周期', () => {
+  const cfg = JSON.parse(JSON.stringify(C.DEFAULT_CONFIG));
+  cfg.schedule = { am_start: '08:30', am_end: '11:20', pm_start: '14:00', pm_end: '17:40' };
+  const inOt = Date.parse('2026-12-08T17:45:00');
+  const g = scheduler.displayCountdowns(cfg.schedule, '2026-12-08', inOt, ['eye', 'water'], 1);
+  assert.ok(g.eye !== null && g.eye <= 20 * 60, '加班中护眼倒计时应在周期内');
+  assert.ok(g.water !== null && g.water <= 30 * 60, '加班中补水倒计时应在周期内');
+  // 加班结束后归 null
+  const afterOt = scheduler.displayCountdowns(cfg.schedule, '2026-12-08',
+    Date.parse('2026-12-08T18:45:00'), ['eye', 'water'], 1);
+  assert.strictEqual(afterOt.eye, null, '加班结束后护眼倒计时为空');
+  assert.strictEqual(afterOt.water, null, '加班结束后补水倒计时为空');
+});
+
+// FR: 渲染层局部变量名不得与 contextBridge 注入的全局属性同名。
+// 历史 bug：alert.js 写 `const alertAPI = window.alertAPI`，与不可配置的
+// window.alertAPI 冲突抛 SyntaxError，导致整段脚本不执行（文案空白、按钮失效）。
+test('渲染层脚本顶层声明不与 contextBridge 全局名冲突', () => {
+  const fs = require('fs');
+  const root = path.join(__dirname, '..');
+  const preloadDir = path.join(root, 'src/main');
+  const globalNames = new Set();
+  for (const f of fs.readdirSync(preloadDir).filter(f => f.startsWith('preload-') && f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(preloadDir, f), 'utf8');
+    for (const m of src.matchAll(/exposeInMainWorld\(\s*['"]([^'"]+)['"]/g)) globalNames.add(m[1]);
+  }
+  assert.ok(globalNames.size >= 2, '应能解析出 preload 暴露的全局名');
+  for (const [global, file] of [['alertAPI', 'alert.js'], ['deskAPI', 'app.js'], ['deskAPI', 'summary.js']]) {
+    const src = fs.readFileSync(path.join(root, 'src/renderer', file), 'utf8');
+    for (const m of src.matchAll(/^(?:const|let|var)\s+([A-Za-z_$][\w$]*)/gm)) {
+      assert.ok(!globalNames.has(m[1]),
+        file + ' 顶层声明 `' + m[1] + '` 与 contextBridge 全局名冲突，会导致整段脚本不执行');
+    }
+    assert.ok(src.includes('window.' + global), file + ' 应通过 window.' + global + ' 取 API');
+  }
+});
+
+// ---------- 倒计时归零提示（本轮修复守卫） ----------
+
+// 下班「到点提示」与「小结」解耦：延长加班时小结推迟，但到点必须提示
+test('下班到点提示：加班中仍触发、每天仅一次、休息日/未到点不触发', () => {
+  const ts = (h, m) => new Date(2026, 11, 8, h, m, 0, 0).getTime();
+  const end = ts(17, 40);
+  const base = { isRestDay: false, offWorkReachedFired: false, nowTs: end, afternoonEnd: end };
+  assert.strictEqual(scheduler.shouldFireOffWorkReached(base), true);
+  assert.strictEqual(scheduler.shouldFireOffWorkReached({ ...base, overtimeHours: 1 }), true,
+    '延长加班不能让 17:40 到点完全静默');
+  assert.strictEqual(scheduler.shouldFireOffWorkReached({ ...base, offWorkReachedFired: true }), false);
+  assert.strictEqual(scheduler.shouldFireOffWorkReached({ ...base, isRestDay: true }), false);
+  assert.strictEqual(scheduler.shouldFireOffWorkReached({ ...base, nowTs: ts(17, 39) }), false);
+  assert.strictEqual(scheduler.shouldFireOffWorkReached({ ...base, afternoonEnd: 0 }), false);
+  // 小结原语义必须保持
+  assert.strictEqual(scheduler.shouldFireOffWorkSummary({ isRestDay: false, offWorkFired: false,
+    overtimeHours: 1, nowTs: end, afternoonEnd: end }), false);
+  assert.strictEqual(scheduler.shouldFireOffWorkSummary({ isRestDay: false, offWorkFired: false,
+    overtimeHours: 0, nowTs: end, afternoonEnd: end }), true);
+});
+
+// 静态接线守卫：抑制分支不静默丢弃、不悬挂 activeAlert；归零分支有统一提示
+test('倒计时归零接线：抑制分支 resolve+提示，下班/加班结束有到点提示', () => {
+  const fs = require('fs');
+  const root = path.join(__dirname, '..');
+  const idx = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  const win = fs.readFileSync(path.join(root, 'src/main/windows.js'), 'utf8');
+  const a = idx.indexOf('onAlert: (alert) =>');
+  const b = idx.indexOf('onStateChange:', a);
+  const block = a >= 0 && b > a ? idx.slice(a, b) : '';
+  const cut = block.indexOf('isForegroundFullscreen');
+  const modePart = cut >= 0 ? block.slice(0, cut) : block;
+  const fsPart = cut >= 0 ? block.slice(cut) : '';
+  assert.ok(/resolve\(/.test(modePart), '免打扰抑制分支必须 resolve，否则 activeAlert 悬挂');
+  assert.ok(/notifyCountdownZero|showToast|tray\.showMessage/.test(modePart), '免打扰抑制分支必须留提示');
+  assert.ok(/resolve\(/.test(fsPart), '全屏抑制分支必须 resolve');
+  assert.ok(/notifyCountdownZero|showToast|tray\.showMessage/.test(fsPart), '全屏抑制分支必须留提示');
+  assert.ok(/shouldFireOffWorkReached/.test(idx), '下班归零需独立到点判定');
+  assert.ok(/notifyCountdownZero\('offwork'/.test(idx), '下班归零需弹到点提示');
+  assert.ok(/notifyCountdownZero\('overtimeEnd'/.test(idx), '加班结束需弹到点提示');
+  assert.ok(/SUMMARY_PENDING_MAX_MS/.test(idx), '挂起小结需超时兜底');
+  const sw = win.slice(win.indexOf('showSummary(summary)'), win.indexOf('showSummary(summary)') + 700);
+  assert.ok(/alwaysOnTop:\s*true/.test(sw), '小结窗口需置顶，避免被其它窗口长期遮挡');
+});
+
+// notice 弹窗：渲染层只保留「知道了」，点击不写健康事件
+test('到点提示 notice：渲染层与 IPC 都不写健康事件', () => {
+  const fs = require('fs');
+  const root = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'src/renderer/alert.html'), 'utf8');
+  const js = fs.readFileSync(path.join(root, 'src/renderer/alert.js'), 'utf8');
+  const idx = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  assert.ok(/data-normal-only/.test(html), '稍后/跳过/静音按钮需可隐藏');
+  assert.ok(/noticeMode/.test(js) && /notice_close/.test(js), 'notice 模式需走独立 action');
+  assert.ok(/isNotice \? true : engine\.resolve/.test(idx), 'IPC 收到 notice 动作时不得 resolve 引擎');
+});
+
 console.log('\n=== 结果：' + passed + ' 通过 / ' + failed + ' 失败 ===\n');
 process.exit(failed > 0 ? 1 : 0);

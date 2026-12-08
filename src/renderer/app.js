@@ -316,7 +316,15 @@ async function renderStats() {
   // 时间线：真实空闲区间 + 久坐超时区段，不用总量伪造位置
   const cfg = state.config;
   const toMin = v => { const m = /^(\d{1,2}):(\d{2})$/.exec(v); return m ? +m[1] * 60 + +m[2] : 0; };
-  const minuteOf = ts => { const x = new Date(ts); return x.getHours() * 60 + x.getMinutes(); };
+  // 时间线映射到当日 00:00–24:00 轴。工作日以 04:00 分界：
+  // 次日 00:00–04:00 属于本工作日尾部，映射到轴末端 1440（超出部分由 seg 裁剪），
+  // 否则跨日空闲区间（如 23:30→次日01:30）的 end 会被当成当天01:30(90分)画到左端而消失。
+  const CUTOFF_MIN = 4 * 60;
+  const minuteOf = ts => {
+    const x = new Date(ts);
+    const m = x.getHours() * 60 + x.getMinutes();
+    return m < CUTOFF_MIN ? 1440 : m;
+  };
   const amS = toMin(cfg.schedule.am_start), amE = toMin(cfg.schedule.am_end);
   const pmS = toMin(cfg.schedule.pm_start), pmE = toMin(cfg.schedule.pm_end);
   const otEnd = pmE + (state.snapshot.overtimeHours || 0) * 60;

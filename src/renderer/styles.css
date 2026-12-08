@@ -312,6 +312,9 @@ body.alert-body {
 }
 .alert-actions button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
 .alert-actions button:disabled { opacity: .4; cursor: not-allowed; }
+/* 倒计时归零到点提示(notice)：只保留「知道了」并通栏 */
+[hidden] { display: none !important; }
+body.notice .alert-actions { grid-template-columns: 1fr; }
 
 /* ---------- 下班小结 ---------- */
 body.summary-body { background: var(--bg); padding: 20px 22px; }

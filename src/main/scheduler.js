@@ -241,6 +241,58 @@ function offWorkProgress(schedule, workday, overtimeHours, nowTs) {
   };
 }
 
+/**
+ * 卡片倒计时：按约定周期网格计算「距下一个约定时刻还有多久」。
+ * 与引擎内部 nextTime 解耦——稍后/静音冻结会把 nextTime 推后，
+ * 导致补水卡片出现 57:20 这类超过「每30分钟」承诺的值。
+ * 返回值不超过一个周期；当前段已无可提醒网格时返回 null。
+ * @param {string[]} types 需要按网格重算的类型；久坐有独立起身后锚点，不应传
+ * @param {number} overtimeHours 当前加班时长，与引擎/下班倒计时同基准
+ */
+function displayCountdowns(schedule, workday, nowTs, types, overtimeHours = 0) {
+  const segs = buildSegments(schedule, workday, overtimeHours);
+  const list = Array.isArray(types) ? types : ['eye', 'water', 'sit'];
+  const out = {};
+  for (const type of list) {
+    const P = PERIODS[type];
+    let best = null;
+    for (const seg of segs) {
+      for (const t of generateGrid(seg, P)) {
+        if (t > nowTs && (best === null || t < best)) best = t;
+        if (t > nowTs) break; // 网格有序，取每段首个即可
+      }
+    }
+    out[type] = best === null
+      ? null
+      : Math.min(P * 60, Math.ceil((best - nowTs) / 1000)); // 封顶一个周期
+  }
+  return out;
+}
+
+/**
+ * 是否应触发「普通下班小结」。
+ * 休息日不排班无工作记录，不应弹；加班期间推迟到加班结束小结，
+ * 且加班结束已置 offWorkFired，避免随后每秒 tick 再补一次普通小结。
+ */
+function shouldFireOffWorkSummary(opts) {
+  const { isRestDay, offWorkFired, overtimeHours, nowTs, afternoonEnd } = opts || {};
+  return !!afternoonEnd && nowTs >= afternoonEnd && !offWorkFired &&
+    !isRestDay && (Number(overtimeHours) || 0) === 0;
+}
+
+/**
+ * 是否应触发「下班倒计时归零」到点提示。
+ *
+ * 与 shouldFireOffWorkSummary 刻意解耦：小结在延长加班时要推迟到加班结束，
+ * 但「约定下班时刻到了」这件事必须让用户感知到，不能因为加班而整个静默。
+ * 因此本函数只看配置里的默认下班时刻（afternoonEnd，不含加班），
+ * 且每个工作日仅触发一次（offWorkReachedFired 由调用方持有并跨天重置）。
+ */
+function shouldFireOffWorkReached(opts) {
+  const { isRestDay, offWorkReachedFired, nowTs, afternoonEnd } = opts || {};
+  return !!afternoonEnd && nowTs >= afternoonEnd && !offWorkReachedFired && !isRestDay;
+}
+
 /** 当前时刻之后剩余的补水网格次数（FR-07 分摊提示口径） */
 function remainingWaterCount(config, nowTs) {
   const segs = buildSegments(config.schedule, workdayOf(nowTs), 0);
@@ -269,5 +321,8 @@ module.exports = {
   estimateTodayCount,
   isWorkday,
   offWorkProgress,
+  shouldFireOffWorkSummary,
+  shouldFireOffWorkReached,
+  displayCountdowns,
   remainingWaterCount
 };

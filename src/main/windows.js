@@ -157,8 +157,9 @@ class WindowManager {
       minimizable: false,
       maximizable: false,
       closable: false,
-      // focusable:false 在部分 Windows 版本会让窗口内的按钮收不到鼠标点击，
-      // 用 showInactive() 避免抢焦点即可，保留可交互性。
+      // 必须 focusable:true 且用 show()（非 showInactive）。
+      // showInactive() 在 Windows 上只显示不激活，首次点击往往只激活窗口而不触发按钮，
+      // 表现为"已完成/稍后/跳过点了没反应"。
       focusable: true,
       alwaysOnTop: true,
       skipTaskbar: true,
@@ -175,7 +176,8 @@ class WindowManager {
     win.setAlwaysOnTop(true, 'floating');
     win.loadFile(this.rendererFile('alert.html'));
     win.once('ready-to-show', () => {
-      win.showInactive();
+      win.show();
+      win.focusOnWebView(); // 让弹窗内的按钮立即可点击，无需先点一下激活窗口
       win.webContents.send('alert-payload', payload);
       this._startAutoClose(payload.autoCloseSec || 0);
     });
@@ -246,7 +248,10 @@ class WindowManager {
       resizable: false,
       title: '健康小结',
       icon: this.icon,
-      alwaysOnTop: false,
+      // 下班小结本身是「倒计时归零」的提示，必须置顶并激活，
+      // 否则常被浏览器/编辑器盖住，用户会以为「没有提示我」。
+      // 退出确认框由 dismissOverlaysForDialog() 临时解除置顶，不冲突。
+      alwaysOnTop: true,
       focusable: true,
       webPreferences: {
         preload: path.join(__dirname, 'preload-main.js'),
@@ -258,6 +263,7 @@ class WindowManager {
     win.loadFile(this.rendererFile('summary.html'));
     win.once('ready-to-show', () => {
       win.show();
+      win.focus();
       win.webContents.send('summary-payload', summary);
     });
     win.on('closed', () => {
@@ -275,6 +281,35 @@ class WindowManager {
     this.quitting = true;
     this._clearAutoClose();
     this._cancelIdleClose();
+  }
+
+  /**
+   * 退出确认框前置处理：提醒弹窗是 alwaysOnTop，会压在原生对话框上方，
+   * 让"取消/退出"按钮看得见却点不动。这里临时取消置顶，并返回一个恢复回调
+   * （用户点取消时把弹窗恢复原状，不销毁正在展示的提醒）。
+   */
+  dismissOverlaysForDialog() {
+    const saved = [];
+    for (const win of [this.alertWindow, this.summaryWindow]) {
+      if (win && !win.isDestroyed()) {
+        const wasOnTop = win.isAlwaysOnTop();
+        saved.push({ win, wasOnTop });
+        if (wasOnTop) { try { win.setAlwaysOnTop(false); } catch (e) { /* ignore */ } }
+      }
+    }
+    return () => {
+      for (const { win, wasOnTop } of saved) {
+        if (win && !win.isDestroyed() && wasOnTop) {
+          try { win.setAlwaysOnTop(true, 'floating'); } catch (e) { /* ignore */ }
+        }
+      }
+    };
+  }
+
+  /** 原生对话框的父窗口：只在主窗口可见时使用，避免把隐藏窗口带到前台 */
+  dialogParent() {
+    const win = this.mainWindow;
+    return win && !win.isDestroyed() && win.isVisible() ? win : null;
   }
 }
 

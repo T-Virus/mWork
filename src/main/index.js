@@ -39,6 +39,10 @@ let quitting = false;
 // 下班小结状态（持久化到 summary-flags.json）
 let summaryFlags = {};
 
+// 倒计时归零到点提示：notice 弹窗关闭后串行弹出小结，避免两窗抢焦点
+let pendingSummaryOnNoticeClose = null;
+let noticeSummaryTimer = null;
+
 function flagsPath() { return path.join(storage.getRoot(), 'summary-flags.json'); }
 
 function loadFlags() {
@@ -83,17 +87,24 @@ function deepMerge(target, patch) {
 
 // 统计缓存：后台每秒 tick 时数据未变则直接复用，避免每秒读盘解析 NDJSON。
 // 失效键覆盖：事件写入、跨天、作息/身体配置变化、加班时长变化。
-let statsCache = { key: '', value: null };
+// 用 Map 按日期/配置缓存，避免今日/昨日/上周/趋势多日期查询互相覆盖导致反复读盘。
+const statsCache = new Map();
 function todayStats(workday) {
   const wd = workday || engine.workday;
-  const key = [wd, storage.getEventVersion(), engine.overtimeHours,
+  // 加班兜底只对"今天"有意义；历史日的加班时长一律从事件推导，
+  // 否则今天正在加班时查询历史日会被算上加班时长。
+  const otHours = wd === engine.workday ? engine.overtimeHours : 0;
+  const key = [wd, storage.getEventVersion(), otHours,
     config.schedule.am_start, config.schedule.am_end, config.schedule.pm_start, config.schedule.pm_end,
     config.body.height_cm, config.body.weight_kg, config.body.use_algorithm, config.body.manual_target_ml
   ].join('|');
-  if (statsCache.key === key && statsCache.value) return statsCache.value;
+  const cached = statsCache.get(key);
+  if (cached !== undefined) return cached;
   const { events } = storage.readWorkdayEvents(wd);
-  const value = stats.computeDayStats(events, config, wd, engine.overtimeHours);
-  statsCache = { key, value };
+  const value = stats.computeDayStats(events, config, wd, otHours);
+  // 事件版本变化时旧键自然不再命中，控制缓存上限防止长期驻留累积
+  if (statsCache.size > 60) statsCache.clear();
+  statsCache.set(key, value);
   return value;
 }
 
@@ -110,6 +121,65 @@ function persistSummary(workday) {
 function showToast(text) {
   if (!config || config.presentation.balloon !== false) tray.showMessage(text);
   windows.sendToMain('toast', text);
+}
+
+// ---------- 倒计时归零统一提示 ----------
+
+/**
+ * 所有「倒计时归零」的统一提示出口。
+ *  - 托盘气泡 + 主窗口 toast 为必发通道，且不受 balloon 开关约束：到点必须可感知；
+ *  - 下班/加班结束额外弹一个到点提醒弹窗（复用 alert 窗口的 notice 模式，不写健康事件）；
+ *  - 免打扰(会议/专注/休息)/全屏抑制只走气泡+toast，尊重用户「不弹窗」的意图。
+ */
+function notifyCountdownZero(kind, opts) {
+  const copy = C.COPY.notice && C.COPY.notice[kind];
+  if (!copy) return;
+  // 有 notice 弹窗时气泡尊重 balloon 开关；只有「免打扰抑制」这种没有弹窗的场景
+  // 才强制发气泡，保证每个归零点至少有一个可感知通道。
+  const balloonOn = !config || config.presentation.balloon !== false;
+  if (balloonOn || kind === 'suppressed') {
+    try { if (tray) tray.showMessage(copy.toast); } catch (e) { /* ignore */ }
+  }
+  if (windows) windows.sendToMain('toast', copy.toast);
+  if (kind === 'suppressed' || !copy.title) return;
+
+  const id = 'notice-' + kind + '-' + Date.now();
+  const payload = {
+    id,
+    notice: true,
+    title: copy.title,
+    headline: copy.headline,
+    bodies: copy.bodies,
+    guides: copy.guides,
+    snoozeAllowed: false,
+    sound: config.presentation.sound,
+    volume: config.presentation.volume,
+    // 到期时间不能为 0，否则小结会一直等不到 notice 弹窗关闭
+    autoCloseSec: Math.max(30, Number(config.presentation.auto_close_sec) || 0)
+  };
+  if (opts && opts.summaryAfter) scheduleSummaryAfterNotice(opts.isOvertimeEnd);
+  if (windows) windows.showAlert({ id, ts: Date.now(), types: [], notice: true }, payload);
+}
+
+/** 小结延后到 notice 弹窗关闭；20 秒兜底，避免用户不点按钮时小结永不出现 */
+function scheduleSummaryAfterNotice(isOvertimeEnd) {
+  pendingSummaryOnNoticeClose = { isOvertimeEnd: !!isOvertimeEnd };
+  if (noticeSummaryTimer) clearTimeout(noticeSummaryTimer);
+  noticeSummaryTimer = setTimeout(() => {
+    noticeSummaryTimer = null;
+    if (!pendingSummaryOnNoticeClose) return;
+    // 只关自己的 notice 弹窗，别误关这 20 秒内新出现的普通提醒
+    if (windows && windows.currentAlert && windows.currentAlert.notice) windows.closeAlert();
+    noticeClosed();
+  }, 20 * 1000);
+}
+
+function noticeClosed() {
+  if (noticeSummaryTimer) { clearTimeout(noticeSummaryTimer); noticeSummaryTimer = null; }
+  if (!pendingSummaryOnNoticeClose) return;
+  const p = pendingSummaryOnNoticeClose;
+  pendingSummaryOnNoticeClose = null;
+  triggerSummary(p.isOvertimeEnd);
 }
 
 // ---------- 提醒弹窗载荷 ----------
@@ -183,9 +253,16 @@ function splitAmount(target, drunk) {
 
 // ---------- 下班小结触发 ----------
 
+// 免打扰/空闲挂起的小结最长等待时间，超过即强制弹出（原逻辑最长可拖到 5 分钟且
+// 不检查模式是否已解除，用户长时间留在会议/专注模式时容易以为「没有提示」）。
+const SUMMARY_PENDING_MAX_MS = 60 * 1000;
+
 function triggerSummary(isOvertimeEnd = false) {
   const wd = engine.workday;
   const key = wd + (isOvertimeEnd ? '-ot' : '');
+  // 加班结束已代表当日收尾：标记普通小结已处理，
+  // 否则预置加班场景下 overtimeHours 归零后每秒 tick 会再补弹一次普通小结。
+  if (isOvertimeEnd) offWorkFired = true;
   if (summaryFlags[key]) return;
 
   const mode = engine.mode;
@@ -196,7 +273,10 @@ function triggerSummary(isOvertimeEnd = false) {
       summaryTimer = setInterval(() => {
         const pend = Object.keys(summaryFlags).filter(k => k.startsWith('pending-'));
         for (const p of pend) {
-          if (Date.now() - summaryFlags[p] >= C.MIN_SUMMARY_INTERVAL_MS) {
+          const waiting = Date.now() - summaryFlags[p];
+          const modeCleared = !summaryMod.isBlockingMode(engine.mode) && !engine.hasFreeze('idle');
+          // 免打扰解除立即补弹；否则最多等待 SUMMARY_PENDING_MAX_MS 强制弹出。
+          if (modeCleared || waiting >= SUMMARY_PENDING_MAX_MS) {
             delete summaryFlags[p];
             const base = p.slice('pending-'.length);
             summaryFlags[base] = Date.now();
@@ -265,6 +345,7 @@ function _presentSummary(isOvertimeEnd) {
 // ---------- 应用生命周期 ----------
 
 let offWorkFired = false;
+let offWorkReachedFired = false; // 下班「到点提示」每工作日仅一次
 let napWakeFired = false;
 let persistTick = 0;
 let lastTickWorkday = scheduler.workdayOf(Date.now());
@@ -274,6 +355,18 @@ function refreshAfternoonEnd() {
   const afternoon = scheduler.buildSegments(config.schedule, engine.workday, 0)
     .find(s => s.name === 'afternoon');
   cachedAfternoonEnd = afternoon ? afternoon.end : 0;
+}
+
+/**
+ * 卡片倒计时按「约定周期网格」下发，覆盖引擎内部被稍后/冻结推进的 nextTime。
+ * 这样补水卡片不会出现 57:20 这类超出「每30分钟」承诺的值。
+ * 久坐有独立的「起身后重新锚定 45 分钟」语义，保留引擎值。
+ */
+function withDisplayCountdowns(snap, now) {
+  if (engine.isRestDay) return { ...snap, countdowns: { eye: null, water: null, sit: null } };
+  const grid = scheduler.displayCountdowns(
+    config.schedule, snap.workday, now, ['eye', 'water'], engine.overtimeHours);
+  return { ...snap, countdowns: { ...snap.countdowns, ...grid } };
 }
 
 /** 下班倒计时：按当天实际段（含加班）计算剩余时间与进度，休息日/清晨不显示 */
@@ -298,13 +391,32 @@ function startTick() {
         promotePendingSummaries();
         lastTickWorkday = wd;
         offWorkFired = false;
+        offWorkReachedFired = false;
         napWakeFired = false;
         refreshAfternoonEnd();
       }
+      // 下班倒计时归零：无论当日是否延长加班，都先给一次明确的到点提示。
+      // 小结按原口径延后（加班中推迟到加班结束），并串行到 notice 弹窗关闭后，
+      // 避免到点提示与小结窗口同时抢焦点。
+      const offReached = scheduler.shouldFireOffWorkReached({
+        isRestDay: engine.isRestDay, offWorkReachedFired,
+        nowTs: now, afternoonEnd: cachedAfternoonEnd
+      });
+      if (offReached) {
+        offWorkReachedFired = true;
+        const inOvertime = (Number(engine.overtimeHours) || 0) > 0;
+        notifyCountdownZero('offwork', { summaryAfter: !inOvertime, isOvertimeEnd: false });
+        if (inOvertime) showToast('已到约定下班时间，加班结束后生成今日小结');
+      }
       // 到达下午下班时间且用户在位 -> 下班小结
-      if (cachedAfternoonEnd && now >= cachedAfternoonEnd && !offWorkFired && engine.overtimeHours === 0) {
+      // 休息日无工作记录、加班期间均不弹；加班结束单独走 triggerSummary(true)
+      if (scheduler.shouldFireOffWorkSummary({
+        isRestDay: engine.isRestDay, offWorkFired,
+        overtimeHours: engine.overtimeHours, nowTs: now, afternoonEnd: cachedAfternoonEnd
+      })) {
         offWorkFired = true;
-        triggerSummary(false);
+        // 到点提示已接管本次小结（notice 关闭后串行弹出），此处不重复弹
+        if (!offReached) triggerSummary(false);
       }
       engine.tick(now);
       // 午休唤醒：到下午上班时仍冻结，仅托盘轻闪 10 秒（FR-09）
@@ -326,7 +438,7 @@ function startTick() {
       // 主窗口隐藏/未创建时跳过整条 IPC 与统计计算链——托盘常驻态下这是主要空闲开销。
       if (windows.isMainVisible()) {
         windows.sendToMain('tick', {
-          snapshot: snap,
+          snapshot: withDisplayCountdowns(snap, now),
           stats: todayStats(snap.workday),
           preview: snap.nextHour,
           offWork: offWorkInfo(now)
@@ -341,14 +453,18 @@ function startTick() {
 
 function registerIPC() {
   ipcMain.handle('alert:get-payload', () => windows.getPendingPayload());
-  ipcMain.on('alert-hover', (e, paused) => windows.setHover(paused));
+  ipcMain.on('alert-hover', (e, paused) => {
+    windows.setHover(paused);
+    // 引擎层兜底计时与窗口层同步暂停，避免悬停阅读时状态被提前清空
+    engine.setAlertHoverPaused(paused);
+  });
   ipcMain.on('alert-drag', (e, dx, dy) => windows.moveAlert(dx, dy));
 
   ipcMain.handle('state:get', () => {
     const snap = engine.getSnapshot();
     const { partialCorrupt } = storage.readWorkdayEvents(snap.workday);
     return {
-      snapshot: snap,
+      snapshot: withDisplayCountdowns(snap, Date.now()),
       config,
       stats: todayStats(snap.workday),
       preview: snap.nextHour,
@@ -400,6 +516,8 @@ function registerIPC() {
     app.setLoginItemSettings({ openAtLogin: !!config.system.autostart });
     engine.rebuild();
     refreshAfternoonEnd();
+    // 改了作息后，若新的下班时刻尚未到达，允许再次给一次到点提示
+    if (scheduleChanged) offWorkReachedFired = Date.now() >= cachedAfternoonEnd;
     if (tray) tray.setState({}); // 加班步长变更需立即重建托盘菜单
     if (scheduleChanged) showToast(C.COPY.toast.scheduleUpdated);
     return { ok: true, config };
@@ -420,8 +538,11 @@ function registerIPC() {
   });
 
   ipcMain.handle('action:alert', (e, action, id) => {
-    const ok = engine.resolve(action, id);
+    const isNotice = !!(windows.currentAlert && windows.currentAlert.notice);
+    // notice 是「倒计时到点提示」，不是健康提醒：不写事件、不推进引擎计时
+    const ok = isNotice ? true : engine.resolve(action, id);
     windows.closeAlert();
+    if (isNotice) noticeClosed();
     return ok;
   });
 
@@ -442,7 +563,9 @@ function registerIPC() {
   ipcMain.handle('overtime:end', () => {
     engine.endOvertime();
     tray.setState({ overtime: false });
-    triggerSummary(true);
+    // 加班结束即代表当日收尾，先置位阻止 17:40 后每秒 tick 补弹普通小结
+    offWorkFired = true;
+    notifyCountdownZero('overtimeEnd', { summaryAfter: true, isOvertimeEnd: true });
     return true;
   });
 
@@ -588,13 +711,19 @@ function newEngine() {
   return new TimerEngine({
     config,
     onAlert: (alert) => {
-      // 场景模式优先级：会议/专注/休息 => 不弹窗
-      if (engine.mode === 'meeting' || engine.mode === 'focus' || engine.mode === 'rest') return;
+      // 会议/专注/休息：不弹窗，但本次倒计时归零仍必须留一次可感知提示；
+      // 且必须 resolve 清掉 activeAlert，否则状态机会一直悬挂、后续提醒全部不再触发。
+      if (engine.mode === 'meeting' || engine.mode === 'focus' || engine.mode === 'rest') {
+        engine.resolve('skip', alert.id, true);
+        notifyCountdownZero('suppressed');
+        return;
+      }
       isForegroundFullscreen((fullscreen) => {
         if (fullscreen) {
-          // 全屏视频/演示/游戏：仅托盘变色，丢弃本次提醒
+          // 全屏视频/演示/游戏：不弹窗，但发托盘气泡 + 主窗口 toast，不再静默丢弃
           engine.resolve('skip', alert.id, true);
           tray.setState({ sitWarn: false });
+          notifyCountdownZero('suppressed');
           return;
         }
         const payload = buildAlertPayload(alert);
@@ -702,14 +831,18 @@ app.on('ready', () => {
     config,
     icon: ICON,
     onAlertAction: (action, id) => {
-      engine.resolve(action, id);
+      const isNotice = !!(windows.currentAlert && windows.currentAlert.notice);
+      if (!isNotice) engine.resolve(action, id);
       windows.closeAlert();
+      if (isNotice) noticeClosed();
     },
     onSummaryClosed: () => saveFlags()
   });
 
   tray = new TrayManager({
     getConfig: () => config,
+    dismissOverlays: () => windows ? windows.dismissOverlaysForDialog() : null,
+    getDialogParent: () => windows ? windows.dialogParent() : null,
     onAction: (action, value) => {
       if (action === 'mute') toggleMute();
       else onTrayAction(action, value);

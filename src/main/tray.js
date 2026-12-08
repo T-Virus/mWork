@@ -14,6 +14,10 @@ class TrayManager {
   constructor(opts) {
     this.onAction = opts.onAction || (() => {});
     this.getConfig = opts.getConfig || (() => ({}));
+    // 退出确认框前置处理：解除可能遮挡对话框的置顶弹窗/小结窗口，
+    // 并提供一个可见的父窗口，避免原生对话框被压在置顶层后面而点不动。
+    this.dismissOverlays = opts.dismissOverlays || (() => {});
+    this.getDialogParent = opts.getDialogParent || (() => null);
     this.state = 'normal';
     this.overtime = false;
     this.mode = 'normal';
@@ -131,14 +135,24 @@ class TrayManager {
       {
         label: '退出',
         click: async () => {
-          const { response } = await dialog.showMessageBox({
-            type: 'question',
-            buttons: ['取消', '退出'],
-            defaultId: 0,
-            cancelId: 0,
-            message: '确定要退出打工人健康提醒助手吗？',
-            detail: '退出后将不再接收提醒。'
-          });
+          // 临时解除 alert/summary 的置顶（不销毁，取消退出后可原样恢复）。
+          let restore = null;
+          try { restore = this.dismissOverlays(); } catch (e) { /* ignore */ }
+          const parent = this.getDialogParent();
+          let response = 0;
+          try {
+            ({ response } = await dialog.showMessageBox({
+              type: 'question',
+              buttons: ['取消', '退出'],
+              defaultId: 0,
+              cancelId: 0,
+              message: '确定要退出打工人健康提醒助手吗？',
+              detail: '退出后将不再接收提醒。',
+              ...(parent ? { parent } : {})
+            }));
+          } finally {
+            if (typeof restore === 'function') { try { restore(); } catch (e) { /* ignore */ } }
+          }
           if (response === 1) this.onAction('quit');
         }
       }
