@@ -1,0 +1,436 @@
+'use strict';
+
+const assert = require('assert');
+const path = require('path');
+
+const C = require('../src/main/constants');
+const scheduler = require('../src/main/scheduler');
+const stats = require('../src/main/statistics');
+const summary = require('../src/main/summary');
+const { TimerEngine } = require('../src/main/timerEngine');
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    console.log('  PASS  ' + name);
+    passed++;
+  } catch (e) {
+    console.log('  FAIL  ' + name);
+    console.log('        ' + (e && e.message ? e.message : e));
+    failed++;
+  }
+}
+
+const cfg = JSON.parse(JSON.stringify(C.DEFAULT_CONFIG));
+
+console.log('\n=== V1.2 核心算法验证 ===\n');
+
+// ---------- 附录 A ----------
+test('附录 A：默认作息全天 33 条初始时刻表', () => {
+  const list = scheduler.buildInitialSchedule(cfg, '2026-12-08');
+  assert.strictEqual(list.length, 33);
+  const expected = [
+    '09:20|eye', '09:30|water', '09:40|eye', '09:45|sit',
+    '10:00|eye+water', '10:20|eye', '10:30|water+sit', '10:40|eye',
+    '11:00|eye+water', '11:15|sit', '11:20|eye', '11:30|water', '11:40|eye',
+    '13:50|eye', '14:00|water', '14:10|eye', '14:15|sit', '14:30|eye+water',
+    '14:50|eye', '15:00|water+sit', '15:10|eye', '15:30|eye+water', '15:45|sit',
+    '15:50|eye', '16:00|water', '16:10|eye', '16:30|eye+water+sit', '16:50|eye',
+    '17:00|water', '17:10|eye', '17:15|sit', '17:30|eye+water', '17:50|eye'
+  ];
+  const actual = list.map(e => e.minuteLabel + '|' + e.types.join('+'));
+  assert.deepStrictEqual(actual, expected);
+});
+
+test('附录 A：16:30 三合一 + 13:50 唤醒标记', () => {
+  const list = scheduler.buildInitialSchedule(cfg, '2026-12-08');
+  const triple = list.find(e => e.minuteLabel === '16:30');
+  assert.strictEqual(triple.types.length, 3);
+  assert.deepStrictEqual(triple.types, ['eye', 'water', 'sit']);
+  const wake = list.filter(e => e.wake);
+  assert.strictEqual(wake.length, 1);
+  assert.strictEqual(wake[0].minuteLabel, '13:50');
+});
+
+test('原始触发 42 次，合并减少 9 次', () => {
+  const list = scheduler.buildInitialSchedule(cfg, '2026-12-08');
+  const raw = list.reduce((n, e) => n + e.types.length, 0);
+  assert.strictEqual(raw, 42);
+  assert.strictEqual(raw - list.length, 9);
+});
+
+// ---------- 中途启动 ----------
+test('10:15 启动：护眼 10:20，补水/久坐 10:30 合并', () => {
+  const t = scheduler.dateAt('2026-12-08', 10 * 60 + 15);
+  const list = scheduler.buildInitialSchedule(cfg, '2026-12-08');
+  const next = {};
+  for (const type of C.TYPES) {
+    const times = [];
+    for (const e of list) if (e.types.includes(type) && e.ts >= t) times.push(e.minuteLabel);
+    next[type] = times[0];
+  }
+  assert.strictEqual(next.eye, '10:20');
+  assert.strictEqual(next.water, '10:30');
+  assert.strictEqual(next.sit, '10:30');
+});
+
+test('越界丢弃：不生成晚于 18:00 的提醒', () => {
+  const list = scheduler.buildInitialSchedule(cfg, '2026-12-08');
+  const end = scheduler.dateAt('2026-12-08', 18 * 60);
+  assert.ok(list.every(e => e.ts < end));
+  assert.strictEqual(list[list.length - 1].minuteLabel, '17:50');
+});
+
+test('下午段只剩 10 分钟时不生成越界提醒', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  c.schedule.pm_start = '17:50';
+  c.schedule.pm_end = '18:00';
+  const list = scheduler.buildInitialSchedule(c, '2026-12-08');
+  assert.strictEqual(list.filter(e => e.segment === 'afternoon').length, 0);
+  assert.ok(list.every(e => e.ts < scheduler.dateAt('2026-12-08', 18 * 60)));
+});
+
+// ---------- 校验 ----------
+test('跨零点作息被拒绝', () => {
+  const r = scheduler.validateSchedule({
+    am_start: '22:00', am_end: '23:30', pm_start: '00:00', pm_end: '06:00'
+  });
+  // 22:00 起，pmE=360 <= amS=1320 -> cross_midnight
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.code, 'cross_midnight');
+});
+
+test('正常作息校验通过', () => {
+  assert.strictEqual(scheduler.validateSchedule(cfg.schedule).ok, true);
+});
+
+// ---------- 饮水量算法 ----------
+test('FR-07 四示例：2450 / 1750 / 1500 / 3000 ml', () => {
+  const mk = (h, w) => {
+    const c = JSON.parse(JSON.stringify(cfg));
+    c.body.height_cm = h;
+    c.body.weight_kg = w;
+    c.body.use_algorithm = true;
+    return stats.waterTarget(c);
+  };
+  assert.strictEqual(mk(175, 70), 2450);
+  assert.strictEqual(mk(160, 50), 1750);
+  assert.strictEqual(mk(155, 40), 1500);
+  assert.strictEqual(mk(180, 95), 3000);
+});
+
+test('BMI 边界：24 取 37.5，28 取 40', () => {
+  const mk = (h, w) => {
+    const c = JSON.parse(JSON.stringify(cfg));
+    c.body.height_cm = h; c.body.weight_kg = w; c.body.use_algorithm = true;
+    return stats.waterTarget(c);
+  };
+  // 身高 170，体重 69.36 -> BMI 24.0
+  assert.strictEqual(mk(170, 69.36), Math.round(69.36 * 37.5 / 50) * 50);
+  // 身高 170，体重 80.92 -> BMI 28.0，raw 3236.8 超过上限 3000
+  assert.strictEqual(mk(170, 80.92), 3000);
+});
+
+test('手动目标不被算法覆盖', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  c.body.use_algorithm = false;
+  c.body.manual_target_ml = 2200;
+  assert.strictEqual(stats.waterTarget(c), 2200);
+});
+
+// ---------- 工作日分界 ----------
+test('今日饮水量：补水完成 + 手动加水，不重复计数', () => {
+  const ev = [
+    { ts: new Date(scheduler.dateAt('2026-12-08', 9 * 60 + 30)).toISOString(),
+      workday: '2026-12-08', type: 'water', event: 'complete', value: 200 },
+    { ts: new Date(scheduler.dateAt('2026-12-08', 10 * 60)).toISOString(),
+      workday: '2026-12-08', type: 'water', event: 'manual_water', value: 200 }
+  ];
+  const s = stats.computeDayStats(ev, cfg, '2026-12-08');
+  assert.strictEqual(s.water_ml, 400);
+});
+
+test('04:00 分界：0:30 归前一天，4:00 归当天', () => {
+  const d0 = scheduler.dateAt('2026-12-09', 30);
+  const d4 = scheduler.dateAt('2026-12-09', 4 * 60);
+  assert.strictEqual(scheduler.workdayOf(d0), '2026-12-08');
+  assert.strictEqual(scheduler.workdayOf(d4), '2026-12-09');
+});
+
+// ---------- 统计口径 ----------
+test('最长连续久坐 / 专注口径', () => {
+  const ev = [];
+  const push = (time, type, event, value = null) => ev.push({
+    ts: new Date(scheduler.dateAt('2026-12-08', time)).toISOString(),
+    workday: '2026-12-08', type, event, value
+  });
+  push(9 * 60 + 45, 'sit', 'complete');
+  push(10 * 60 + 30, 'sit', 'complete');
+  // 下午段按网格起身，避免 13:30–18:00 整段被计为一次久坐
+  [14 * 60 + 15, 15 * 60, 15 * 60 + 45, 16 * 60 + 30, 17 * 60 + 15]
+    .forEach(t => push(t, 'sit', 'complete'));
+  const s = stats.computeDayStats(ev, cfg, '2026-12-08');
+  // 上午段 09:00-12:00：09:00→09:45(45), 09:45→10:30(45), 10:30→12:00(90)
+  assert.strictEqual(s.max_sit_min, 90);
+  assert.strictEqual(s.sit_cnt, 7);
+});
+
+test('空闲不打断久坐但不计入时长', () => {
+  const ev = [{
+    ts: new Date(scheduler.dateAt('2026-12-08', 9 * 60)).toISOString(),
+    workday: '2026-12-08', type: 'system', event: 'mode_change', mode: 'idle', value: null
+  }, {
+    ts: new Date(scheduler.dateAt('2026-12-08', 10 * 60)).toISOString(),
+    workday: '2026-12-08', type: 'system', event: 'mode_change', mode: 'active', value: null
+  }];
+  [14 * 60 + 15, 15 * 60, 15 * 60 + 45, 16 * 60 + 30, 17 * 60 + 15]
+    .forEach(t => ev.push({
+      ts: new Date(scheduler.dateAt('2026-12-08', t)).toISOString(),
+      workday: '2026-12-08', type: 'sit', event: 'complete', value: null
+    }));
+  const s = stats.computeDayStats(ev, cfg, '2026-12-08');
+  // 09:00-12:00 中 09:00-10:00 空闲：净久坐 120 分钟
+  assert.strictEqual(s.max_sit_min, 120);
+  assert.ok(Math.abs(s.idle_min - 60) <= 1);
+});
+
+// ---------- 计时器状态机 ----------
+function withFrozenNow(ts, fn) {
+  const real = Date.now;
+  Date.now = () => ts;
+  try { fn(); } finally { Date.now = real; }
+}
+
+test('FR-02 AC5：点已完成后该类型下一次 = 当前时刻 + 周期', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 9 * 60 + 20);
+  withFrozenNow(t, () => {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    assert.strictEqual(eng.timers.eye.nextTime, t);
+    eng.activeAlert = { id: 'a1', types: ['eye'] };
+    eng.resolve('complete', 'a1');
+    assert.strictEqual(eng.timers.eye.nextTime, t + 20 * 60 * 1000);
+    // 其余类型不受影响
+    assert.strictEqual(eng.timers.water.nextTime, scheduler.dateAt('2026-12-08', 9 * 60 + 30));
+  });
+});
+
+test('FR-04 AC1：稍后最多 2 次，第 3 次无稍后', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 9 * 60 + 20);
+  let clock = t;
+  const real = Date.now;
+  Date.now = () => clock;
+  try {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    eng.activeAlert = { id: 'a1', types: ['eye'], snoozeAllowed: true };
+    eng.resolve('snooze', 'a1');
+    assert.strictEqual(eng.timers.eye.snoozeCount, 1);
+    clock += 5 * 60 * 1000;
+    eng.activeAlert = { id: 'a2', types: ['eye'], snoozeAllowed: true };
+    eng.resolve('snooze', 'a2');
+    assert.strictEqual(eng.timers.eye.snoozeCount, 2);
+    assert.strictEqual(eng.timers.eye.nextTime, clock + 5 * 60 * 1000);
+    // 第三次到点不再提供稍后
+    clock += 5 * 60 * 1000;
+    eng.tick(clock);
+    assert.strictEqual(eng.activeAlert.snoozeAllowed, false);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test('跳过回到网格：下一次 = 原网格点 + P', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 9 * 60 + 20);
+  withFrozenNow(t, () => {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    eng.activeAlert = { id: 'a1', types: ['eye'] };
+    eng.resolve('skip', 'a1');
+    assert.strictEqual(eng.timers.eye.nextTime, scheduler.dateAt('2026-12-08', 9 * 60 + 40));
+  });
+});
+
+test('FR-06 策略 A：空闲后久坐重置为 45 分钟', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 10 * 60 + 15);
+  withFrozenNow(t, () => {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    eng.enterIdle(t - 3 * 60 * 1000);
+    eng.leaveIdle(t);
+    assert.strictEqual(eng.timers.sit.nextTime, t + 45 * 60 * 1000);
+    // 护眼/补水续跑剩余
+    assert.ok(eng.timers.eye.nextTime >= t);
+  });
+});
+
+// ---------- 下班小结建议 ----------
+test('FR-17：加班 ≥2 小时只给恢复类建议', () => {
+  const s = {
+    water_ml: 900, eye_cnt: 3, sit_cnt: 2,
+    max_sit_min: 70, max_focus_min: 100,
+    completion_rate: 0.5, overtime_min: 180
+  };
+  const r = summary.buildSummary({
+    stats: s, yesterday: null, lastWeek: null,
+    config: cfg, events: [], workday: '2026-12-08',
+    overtimeHours: 3, isOvertimeEnd: true
+  });
+  assert.ok(r.isOvertime);
+  assert.ok(r.modules.advice.some(a => a.includes('拉伸')));
+  assert.ok(r.modules.advice.some(a => a.includes('提前入睡')));
+  assert.ok(!r.modules.advice.some(a => a.includes('快走'))); // 不叠加运动强度
+  assert.ok(r.modules.overtime);
+});
+
+test('FR-17：完成率 ≥80% 只给肯定 + 保持建议', () => {
+  const s = {
+    water_ml: 2000, eye_cnt: 10, sit_cnt: 5,
+    max_sit_min: 30, max_focus_min: 40,
+    completion_rate: 0.85, overtime_min: 0
+  };
+  const r = summary.buildSummary({
+    stats: s, yesterday: null, lastWeek: null,
+    config: cfg, events: [], workday: '2026-12-08'
+  });
+  assert.strictEqual(r.modules.advice.length, 1);
+  assert.ok(r.modules.advice[0].includes('保持'));
+});
+
+// ---------- 全量核查补充覆盖 ----------
+test('休息日判定：周末默认休息，可按周配置', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  assert.strictEqual(scheduler.isWorkday(c, '2026-12-12'), false); // 周六
+  assert.strictEqual(scheduler.isWorkday(c, '2026-12-13'), false); // 周日
+  assert.strictEqual(scheduler.isWorkday(c, '2026-12-08'), true);  // 周二
+  c.rest_days.workdays = [1, 2, 3, 4, 5, 6, 7];
+  assert.strictEqual(scheduler.isWorkday(c, '2026-12-12'), true);
+});
+
+test('休息日引擎全冻结，不触发任何提醒', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-12', 9 * 60 + 20);
+  let fired = 0;
+  withFrozenNow(t, () => {
+    const eng = new TimerEngine({ config: c, onAlert: () => fired++ });
+    eng.start();
+    assert.strictEqual(eng.state, C.TIMER_STATES.IDLE);
+    eng.tick(scheduler.dateAt('2026-12-12', 10 * 60));
+    assert.strictEqual(fired, 0);
+  });
+});
+
+test('空闲进出写入 mode_change 事件，统计区间可闭合', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const evs = [];
+  const t = scheduler.dateAt('2026-12-08', 10 * 60 + 15);
+  withFrozenNow(t, () => {
+    const eng = new TimerEngine({ config: c, onEvent: e => evs.push(e) });
+    eng.start();
+    eng.enterIdle(t - 3 * 60 * 1000);
+    eng.leaveIdle(t);
+  });
+  assert.ok(evs.some(e => e.event === 'mode_change' && e.mode === 'idle'));
+  assert.ok(evs.some(e => e.event === 'mode_change' && e.mode === 'active'));
+});
+
+test('休眠恢复按策略 A 重置久坐计时', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 10 * 60 + 15);
+  let clock = t;
+  const real = Date.now;
+  Date.now = () => clock;
+  try {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    eng.handleSuspend();
+    clock += 2 * 60 * 60 * 1000;
+    eng.handleResume();
+    assert.strictEqual(eng.timers.sit.nextTime, clock + 45 * 60 * 1000);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test('分摊提示按实际剩余补水网格次数计算', () => {
+  const t = scheduler.dateAt('2026-12-08', 10 * 60 + 30);
+  assert.ok(scheduler.remainingWaterCount(cfg, t) > 0);
+  assert.strictEqual(scheduler.remainingWaterCount(cfg, scheduler.dateAt('2026-12-08', 18 * 60)), 0);
+});
+
+test('连续达标天数基于完成率统计', () => {
+  const map = {
+    '2026-12-08': { reached_goal: true },
+    '2026-12-07': { reached_goal: true },
+    '2026-12-06': { reached_goal: false }
+  };
+  assert.strictEqual(stats.consecutiveGoalDays(map, '2026-12-08'), 2);
+});
+
+// ---------- 性能优化回归（确保缓存不改变可见行为） ----------
+
+test('预览分钟缓存：同一分钟内复用，跨分钟自动刷新', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 9 * 60 + 10);
+  const real = Date.now;
+  Date.now = () => t;
+  try {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    const a = eng.getSnapshot().nextHour;
+    eng.now = t + 15000;          // 同一分钟内
+    const b = eng.getSnapshot().nextHour;
+    assert.strictEqual(a, b, '同分钟应命中缓存返回同一引用');
+    eng.now = t + 61000;          // 跨分钟
+    const d = eng.getSnapshot().nextHour;
+    assert.notStrictEqual(a, d, '跨分钟应重算');
+  } finally {
+    Date.now = real;
+  }
+});
+
+test('预览分钟缓存结果与直接计算完全一致', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 14 * 60 + 5);
+  const real = Date.now;
+  Date.now = () => t;
+  try {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    const cached = eng.getSnapshot().nextHour;
+    const direct = scheduler.previewNextHour(eng.schedule, t, 60);
+    assert.deepStrictEqual(cached, direct);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test('作息变更后缓存的下一小时预览随网格更新', () => {
+  const c = JSON.parse(JSON.stringify(cfg));
+  const t = scheduler.dateAt('2026-12-08', 9 * 60 + 10);
+  const real = Date.now;
+  Date.now = () => t;
+  try {
+    const eng = new TimerEngine({ config: c });
+    eng.start();
+    const before = eng.getSnapshot().nextHour.length;
+    c.schedule.pm_start = '15:00';
+    eng.config = c;
+    eng.rebuild();
+    const after = eng.getSnapshot().nextHour.length;
+    assert.strictEqual(before, after, '上午段预览不受下午作息改动影响');
+    assert.ok(eng.previewCache.scheduleRef === eng.schedule, '缓存绑定当前网格引用');
+  } finally {
+    Date.now = real;
+  }
+});
+
+console.log('\n=== 结果：' + passed + ' 通过 / ' + failed + ' 失败 ===\n');
+process.exit(failed > 0 ? 1 : 0);

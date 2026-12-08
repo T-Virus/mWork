@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>健康提醒</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="alert-body">
+  <div class="alert-head" id="alert-head">
+    <span id="alert-title">健康提醒</span>
+    <span class="drag-dots">⋮⋮</span>
+  </div>
+  <div class="alert-content" id="alert-content"></div>
+  <div class="alert-actions">
+    <button class="primary" data-action="complete">已完成</button>
+    <button data-action="snooze" id="btn-snooze">稍后5分钟</button>
+    <button data-action="skip">跳过本次</button>
+    <button data-action="mute" id="btn-mute">静音1小时</button>
+  </div>
+  <script src="alert.js"></script>
+</body>
+</html>
