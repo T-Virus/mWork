@@ -9,7 +9,10 @@ const SIT_WARN_MIN = 35;
 const SNOOZE_STEP_MIN = 5;
 const MAX_SNOOZE = 2;
 const WORKDAY_CUTOFF_HOUR = 4;      // 04:00 工作日分界，不可配置
-const ALERT_SIZE = Object.freeze({ width: 320, height: 180 });
+// 提醒弹窗整体窗口尺寸（含 10px 阴影留白，卡片本体 372×244）
+const ALERT_SIZE = Object.freeze({ width: 392, height: 300 });
+// 自绘确认框窗口尺寸（含 10px 阴影留白，卡片本体 380×208）
+const CONFIRM_SIZE = Object.freeze({ width: 400, height: 228 });
 const MAIN_SIZE = Object.freeze({ width: 720, height: 520 });
 const MIN_SUMMARY_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -44,7 +47,8 @@ const DEFAULT_CONFIG = Object.freeze({
     volume: 50,
     balloon: true,
     auto_close_sec: 90,
-    fullscreen: false
+    fullscreen: false,
+    effect_opacity: 80
   },
   idle: { enabled: true, threshold_min: 3, strategy: 'A' },
   cup_ml: 200,
@@ -224,6 +228,7 @@ module.exports = {
   MAX_SNOOZE,
   WORKDAY_CUTOFF_HOUR,
   ALERT_SIZE,
+  CONFIRM_SIZE,
   MAIN_SIZE,
   MIN_SUMMARY_INTERVAL_MS,
   TYPES,

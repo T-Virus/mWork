@@ -4,6 +4,7 @@ set -euo pipefail
 
 cd /project
 ARCHS="${1:-${ARCHS:-x64,arm64}}"
+OUT_DIR="${OUT_DIR:-dist-mac}"
 
 APP_BUILDER="./node_modules/app-builder-bin/linux/x64/app-builder"
 
@@ -40,8 +41,8 @@ node node_modules/electron-builder/cli.js \
   --mac zip \
   "${ARCH_FLAGS[@]}" \
   --publish never \
-  --config.directories.output=dist-mac \
+  --config.directories.output="$OUT_DIR" \
   --config.npmRebuild=false
 
 echo "[*] 产物："
-ls -la dist-mac
+ls -la "$OUT_DIR"

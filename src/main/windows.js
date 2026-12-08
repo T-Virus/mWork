@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const { BrowserWindow, screen, ipcMain } = require('electron');
-const { ALERT_SIZE, MAIN_SIZE } = require('./constants');
+const { ALERT_SIZE, CONFIRM_SIZE, MAIN_SIZE } = require('./constants');
 const storage = require('./storage');
 
 class WindowManager {
@@ -27,6 +27,11 @@ class WindowManager {
     this.effectTimer = null;
     this.effectCloseCb = null;
     this.pendingEffectPayload = null;
+    // 自绘确认框状态
+    this.confirmWindow = null;
+    this.pendingConfirm = null;
+    // 渲染层主动拉取兜底：ready-to-show 的推送可能早于监听注册
+    ipcMain.handle('confirm:get-payload', () => this.pendingConfirm || null);
   }
 
   rendererFile(name) {
@@ -169,7 +174,10 @@ class WindowManager {
       alwaysOnTop: true,
       skipTaskbar: true,
       fullscreenable: false,
-      transparent: false,
+      // 透明窗口 + CSS 圆角/阴影，弹窗才有现代卡片的观感
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: false,
       icon: this.icon,
       webPreferences: {
         preload: path.join(__dirname, 'preload-alert.js'),
@@ -276,10 +284,11 @@ class WindowManager {
     win.loadFile(this.rendererFile('effect.html'));
     win.once('ready-to-show', () => {
       if (win.isDestroyed()) return;
-      // Windows 会把普通无边框窗口裁剪到工作区（少掉任务栏高度），
-      // 用原生全屏模式真正铺满整块屏幕；ESC/点击/自动结束仍由渲染层与主进程兜底负责。
+      // 只用 bounds 铺满整块屏幕，不切原生全屏：
+      // 透明窗口一旦进入全屏，Windows 会退回不透明合成，桌面立刻看不见了，
+      // 表现就是“动画自己给自己铺了一层纯色背景”。
+      // ESC/点击/自动结束仍由渲染层与主进程兜底负责。
       try { win.setBounds(b); } catch (e) { /* ignore */ }
-      try { win.setFullScreen(true); } catch (e) { /* ignore */ }
       win.show();
       win.focus();
       win.moveTop();
@@ -310,6 +319,90 @@ class WindowManager {
 
   getPendingEffectPayload() { return this.pendingEffectPayload; }
 
+  // ---------- 自绘确认框（替代原生 MessageBox） ----------
+
+  /**
+   * 与主界面同一套视觉的确认框。
+   * opts: { title, message, detail, confirmText, cancelText, tone }
+   *   tone='danger' 时确认按钮为危险样式，且默认焦点落在「取消」。
+   * 返回 Promise<boolean>：确认 = true；取消 / ESC / 点窗外 / 窗口被关 = false。
+   */
+  confirm(opts) {
+    const o = opts || {};
+    if (this.confirmWindow && !this.confirmWindow.isDestroyed()) return Promise.resolve(false);
+    const size = CONFIRM_SIZE;
+    const area = screen.getPrimaryDisplay().workArea;
+    // 确认期间先让特效/提醒退出最高层，取消后原样恢复
+    const restore = this.dismissOverlaysForDialog();
+    const win = new BrowserWindow({
+      width: size.width,
+      height: size.height,
+      x: Math.round(area.x + (area.width - size.width) / 2),
+      y: Math.round(area.y + (area.height - size.height) * 0.42),
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: false,
+      resizable: false,
+      movable: true,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      show: false,
+      icon: this.icon,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload-confirm.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false
+      }
+    });
+    win.setAlwaysOnTop(true, 'screen-saver');
+
+    this.pendingConfirm = {
+      title: o.title || '确认操作',
+      message: o.message || '',
+      detail: o.detail || '',
+      confirmText: o.confirmText || '确定',
+      cancelText: o.cancelText || '取消',
+      tone: o.tone || 'primary',
+      theme: (this.config && this.config.system && this.config.system.dark) ? 'dark' : 'light'
+    };
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        ipcMain.removeListener('confirm-answer', onAnswer);
+        this.pendingConfirm = null;
+        this.confirmWindow = null;
+        if (!win.isDestroyed()) { try { win.destroy(); } catch (e) { /* ignore */ } }
+        try { restore(); } catch (e) { /* ignore */ }
+        resolve(!!ok);
+      };
+      const onAnswer = (e, ok) => {
+        // 只认本窗口的回答，避免历史窗口的迟到消息误判
+        if (e.sender === win.webContents) done(!!ok);
+      };
+      ipcMain.on('confirm-answer', onAnswer);
+      win.on('closed', () => {
+        if (this.confirmWindow === win) this.confirmWindow = null;
+        done(false);
+      });
+      win.loadFile(this.rendererFile('confirm.html'));
+      win.once('ready-to-show', () => {
+        if (win.isDestroyed()) return;
+        win.show();
+        win.focus();
+        win.webContents.send('confirm-payload', this.pendingConfirm);
+      });
+      this.confirmWindow = win;
+    });
+  }
+
   // ---------- 下班小结窗口 ----------
 
   showSummary(summary) {
@@ -317,8 +410,8 @@ class WindowManager {
       this.summaryWindow.close();
     }
     const win = new BrowserWindow({
-      width: 480,
-      height: 560,
+      width: 512,
+      height: 620,
       resizable: false,
       title: '健康小结',
       icon: this.icon,
@@ -340,7 +433,19 @@ class WindowManager {
       win.focus();
       win.webContents.send('summary-payload', summary);
     });
+    // 渲染层量完内容高度后回调：窗口贴合内容，避免出现滚动条
+    const onFit = (e, h) => {
+      if (e.sender !== win.webContents || win.isDestroyed()) return;
+      const area = screen.getPrimaryDisplay().workArea;
+      const maxH = Math.round(area.height * 0.92);
+      const height = Math.min(maxH, Math.max(420, Math.round(Number(h) || 0)));
+      if (!height) return;
+      const [cw] = win.getContentSize();
+      try { win.setContentSize(cw, height); } catch (e2) { /* ignore */ }
+    };
+    ipcMain.on('summary:fit', onFit);
     win.on('closed', () => {
+      ipcMain.removeListener('summary:fit', onFit);
       this.summaryWindow = null;
       this.onSummaryClosed();
     });
@@ -358,9 +463,8 @@ class WindowManager {
   }
 
   /**
-   * 退出确认框前置处理：提醒弹窗是 alwaysOnTop，会压在原生对话框上方，
-   * 让"取消/退出"按钮看得见却点不动。这里临时取消置顶，并返回一个恢复回调
-   * （用户点取消时把弹窗恢复原状，不销毁正在展示的提醒）。
+   * 确认框前置处理：提醒弹窗与全屏特效都在最上层，会盖住确认框。
+   * 这里临时让提醒退出置顶、隐藏特效，并返回恢复回调（取消后原样恢复，不销毁提醒）。
    */
   dismissOverlaysForDialog() {
     const saved = [];
@@ -371,7 +475,7 @@ class WindowManager {
         if (wasOnTop) { try { win.setAlwaysOnTop(false); } catch (e) { /* ignore */ } }
       }
     }
-    // 全屏特效会整屏遮挡原生对话框：先临时隐藏，取消退出后原样恢复
+    // 全屏特效会整屏遮挡确认框：先临时隐藏，取消后原样恢复
     const fx = this.effectWindow;
     let fxWasVisible = false;
     if (fx && !fx.isDestroyed() && fx.isVisible()) {
@@ -388,12 +492,6 @@ class WindowManager {
         try { fx.show(); fx.moveTop(); } catch (e) { /* ignore */ }
       }
     };
-  }
-
-  /** 原生对话框的父窗口：只在主窗口可见时使用，避免把隐藏窗口带到前台 */
-  dialogParent() {
-    const win = this.mainWindow;
-    return win && !win.isDestroyed() && win.isVisible() ? win : null;
   }
 }
 

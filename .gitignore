@@ -13,6 +13,7 @@ venv/
 storage/
 dist/
 dist-mac/
+dist-mac-*/
 offline_client/__pycache__/
 CosyVoice/pretrained_models/
 

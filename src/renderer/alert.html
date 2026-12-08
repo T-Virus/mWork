@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="float-root">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
@@ -7,16 +7,19 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body class="alert-body">
-  <div class="alert-head" id="alert-head">
-    <span id="alert-title">健康提醒</span>
-    <span class="drag-dots">⋮⋮</span>
-  </div>
-  <div class="alert-content" id="alert-content"></div>
-  <div class="alert-actions">
-    <button class="primary" data-action="complete" id="btn-primary">已完成</button>
-    <button data-action="snooze" id="btn-snooze" data-normal-only>稍后5分钟</button>
-    <button data-action="skip" data-normal-only>跳过本次</button>
-    <button data-action="mute" id="btn-mute" data-normal-only>静音1小时</button>
+  <div class="alert-card">
+    <div class="alert-head" id="alert-head">
+      <span class="alert-dot"></span>
+      <span class="alert-title" id="alert-title">健康提醒</span>
+      <span class="drag-dots">⋮⋮</span>
+    </div>
+    <div class="alert-content" id="alert-content"></div>
+    <div class="alert-actions">
+      <button class="primary" data-action="complete" id="btn-primary">已完成</button>
+      <button data-action="snooze" id="btn-snooze" data-normal-only>稍后 5 分钟</button>
+      <button data-action="skip" data-normal-only>跳过本次</button>
+      <button data-action="mute" id="btn-mute" data-normal-only>静音 1 小时</button>
+    </div>
   </div>
   <script src="alert.js"></script>
 </body>

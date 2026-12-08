@@ -203,6 +203,9 @@ function validateConfig(cfg) {
   const p = cfg.presentation || {};
   if (!inRange(p.volume, 0, 100)) return { ok: false, message: '音量需 0–100' };
   if (!inRange(p.auto_close_sec, 0, 600)) return { ok: false, message: '弹窗自动关闭时间需 0–600 秒' };
+  if (p.effect_opacity !== undefined && !inRange(p.effect_opacity, 20, 100)) {
+    return { ok: false, message: '动画透明度需 20–100' };
+  }
   if (!['builtin1', 'builtin2', 'builtin3'].includes(p.sound)) {
     return { ok: false, message: '提示音选项无效' };
   }

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="float-root">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>确认</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="confirm-body">
+  <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="confirm-head">
+      <span class="confirm-icon" id="confirm-icon"></span>
+      <span class="confirm-title" id="confirm-title">确认操作</span>
+    </div>
+    <div class="confirm-text">
+      <div class="confirm-msg" id="confirm-msg"></div>
+      <div class="confirm-detail" id="confirm-detail"></div>
+    </div>
+    <div class="confirm-actions">
+      <button class="btn" id="confirm-cancel">取消</button>
+      <button class="btn primary" id="confirm-ok">确定</button>
+    </div>
+  </div>
+  <script src="confirm.js"></script>
+</body>
+</html>

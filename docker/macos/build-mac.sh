@@ -16,6 +16,8 @@ NODE_IMAGE="${NODE_IMAGE:-${REGISTRY}node:20-bookworm-slim}"
 CA_IMAGE="${CA_IMAGE:-${REGISTRY}python:3.12-slim}"
 ARCHS="${ARCHS:-x64,arm64}"
 CACHE_VOLUME="${CACHE_VOLUME:-desk-health-mac-cache}"
+# 产物目录可换：旧目录被资源管理器/杀软句柄占住时换个新目录继续构建
+OUT_DIR="${OUT_DIR:-dist-mac}"
 
 # Git Bash 会把 /project 这类容器内路径改写成 Windows 路径，这里必须关掉
 export MSYS_NO_PATHCONV=1
@@ -54,9 +56,10 @@ docker run --rm -t \
   -v "$CACHE_VOLUME:/root/.cache" \
   -w /project \
   -e "ARCHS=$ARCHS" \
+  -e "OUT_DIR=$OUT_DIR" \
   "$IMAGE_NAME" \
   bash docker/macos/container-build.sh "$ARCHS"
 
 echo
-echo "[✓] 完成，产物目录：$PROJECT_ROOT/dist-mac"
-ls -la "$PROJECT_ROOT/dist-mac" 2>/dev/null || true
+echo "[✓] 完成，产物目录：$PROJECT_ROOT/$OUT_DIR"
+ls -la "$PROJECT_ROOT/$OUT_DIR" 2>/dev/null || true

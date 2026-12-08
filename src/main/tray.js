@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('path');
-const { Tray, Menu, nativeImage, dialog } = require('electron');
+const { Tray, Menu, nativeImage } = require('electron');
 
 const ICON_DIR = path.join(__dirname, '..', '..', 'assets', 'icons');
 
@@ -14,10 +14,8 @@ class TrayManager {
   constructor(opts) {
     this.onAction = opts.onAction || (() => {});
     this.getConfig = opts.getConfig || (() => ({}));
-    // 退出确认框前置处理：解除可能遮挡对话框的置顶弹窗/小结窗口，
-    // 并提供一个可见的父窗口，避免原生对话框被压在置顶层后面而点不动。
-    this.dismissOverlays = opts.dismissOverlays || (() => {});
-    this.getDialogParent = opts.getDialogParent || (() => null);
+    // 自绘确认框（与主界面同一套视觉），返回 Promise<boolean>
+    this.confirm = opts.confirm || (async () => false);
     this.state = 'normal';
     this.overtime = false;
     this.mode = 'normal';
@@ -136,25 +134,16 @@ class TrayManager {
       {
         label: '退出',
         click: async () => {
-          // 临时解除 alert/summary 的置顶（不销毁，取消退出后可原样恢复）。
-          let restore = null;
-          try { restore = this.dismissOverlays(); } catch (e) { /* ignore */ }
-          const parent = this.getDialogParent();
-          let response = 0;
-          try {
-            ({ response } = await dialog.showMessageBox({
-              type: 'question',
-              buttons: ['取消', '退出'],
-              defaultId: 0,
-              cancelId: 0,
-              message: '确定要退出打工人健康提醒助手吗？',
-              detail: '退出后将不再接收提醒。',
-              ...(parent ? { parent } : {})
-            }));
-          } finally {
-            if (typeof restore === 'function') { try { restore(); } catch (e) { /* ignore */ } }
-          }
-          if (response === 1) this.onAction('quit');
+          // 自绘确认框：不用原生 MessageBox（Win 上是灰白系统框，跟界面完全两套风格）
+          const ok = await this.confirm({
+            title: '退出应用',
+            message: '确定要退出打工人健康提醒助手吗？',
+            detail: '退出后托盘图标会消失，今天的提醒也就停了。',
+            confirmText: '退出',
+            cancelText: '再想想',
+            tone: 'danger'
+          });
+          if (ok) this.onAction('quit');
         }
       }
     ];

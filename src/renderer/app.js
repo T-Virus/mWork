@@ -8,6 +8,12 @@ let toastTimer = null;
 const $ = sel => document.querySelector(sel);
 const $$ = sel => Array.from(document.querySelectorAll(sel));
 
+// 关于页的数据目录按平台显示（Windows %APPDATA% / macOS Application Support）
+if (api.platform === 'darwin') {
+  const el = $('#data-path');
+  if (el) el.textContent = '~/Library/Application Support/DeskHealth/';
+}
+
 function getPath(obj, p) {
   return p.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
 }
@@ -231,13 +237,16 @@ function renderHome() {
 
   const target = d.water_target || 2100;
   const pct = Math.min(100, Math.round((d.water_ml / target) * 100));
+  // 三块主瓦片 + 一行紧凑指标：720×520 的默认窗口里不必滚动就能看全
   $('#today-data').innerHTML = `
     <div class="data-item"><div class="k">今日饮水</div><div class="v">${d.water_ml}<small> / ${target} ml</small></div><div class="progress"><i style="width:${pct}%"></i></div></div>
     <div class="data-item"><div class="k">起身次数</div><div class="v">${d.sit_cnt}<small> 次</small></div></div>
     <div class="data-item"><div class="k">护眼完成</div><div class="v">${d.eye_cnt}<small> 次</small></div></div>
-    <div class="data-item"><div class="k">最长连续久坐</div><div class="v">${d.max_sit_min}<small> 分钟</small></div></div>
-    <div class="data-item"><div class="k">最长连续专注</div><div class="v">${d.max_focus_min}<small> 分钟</small></div></div>
-    <div class="data-item"><div class="k">跳过率</div><div class="v">${Math.round((d.skip_rate || 0) * 100)}<small> %</small></div></div>`;
+    <div class="data-meta">
+      <span>最长连续久坐<b>${d.max_sit_min}</b>分钟</span>
+      <span>最长连续专注<b>${d.max_focus_min}</b>分钟</span>
+      <span>跳过率<b>${Math.round((d.skip_rate || 0) * 100)}</b>%</span>
+    </div>`;
 
   const preview = state.preview || [];
   $('#preview-list').innerHTML = preview.length
@@ -360,7 +369,7 @@ async function renderStats() {
   let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
   for (let g = 0; g <= 4; g++) {
     const gy = pad + g * (H - pad * 2) / 4;
-    svg += `<line x1="${pad}" y1="${gy}" x2="${W - pad}" y2="${gy}" stroke="#e8efee" stroke-width="1"/>`;
+    svg += `<line x1="${pad}" y1="${gy}" x2="${W - pad}" y2="${gy}" stroke="rgba(120,150,148,.22)" stroke-width="1"/>`;
   }
   for (const sr of series) {
     const pts = range.map((r, i) => `${x(i)},${y(sr.scale(r[sr.key] || 0))}`).join(' ');
@@ -370,7 +379,7 @@ async function renderStats() {
     });
   }
   range.forEach((r, i) => {
-    svg += `<text x="${x(i)}" y="${H - 8}" font-size="10" fill="#98a5aa" text-anchor="middle">${r.date.slice(5)}</text>`;
+    svg += `<text x="${x(i)}" y="${H - 8}" font-size="10" fill="rgba(140,160,165,.9)" text-anchor="middle">${r.date.slice(5)}</text>`;
   });
   svg += '</svg>';
   $('#chart').innerHTML = svg;
@@ -412,7 +421,7 @@ function bindToggles() {
 
 const NUMERIC_CONFIG_PATHS = new Set([
   'body.height_cm', 'body.weight_kg', 'body.manual_target_ml',
-  'presentation.volume', 'presentation.auto_close_sec',
+  'presentation.volume', 'presentation.auto_close_sec', 'presentation.effect_opacity',
   'idle.threshold_min', 'cup_ml',
   'scene.overtime_hours', 'scene.focus_min', 'scene.meeting_min'
 ]);
@@ -433,6 +442,13 @@ function bindConfigInputs() {
       if (r && r.ok === false) { showToast(r.error); await refresh(); return; }
       await refresh();
     };
+    if (el.type === 'range') {
+      // 拖拽时只更新读数，松手（change）才落盘，避免每滑一格写一次配置
+      el.addEventListener('input', () => {
+        const out = el.closest('.field') && el.closest('.field').querySelector('.range-val');
+        if (out) out.textContent = el.value + '%';
+      });
+    }
     if (el.tagName === 'SELECT') el.addEventListener('change', handler);
     else el.addEventListener('change', handler);
   });
@@ -444,6 +460,10 @@ function renderSettings() {
     const v = getPath(cfg, el.dataset.cfg);
     if (v === null || v === undefined) el.value = '';
     else el.value = String(v);
+    if (el.type === 'range') {
+      const out = el.closest('.field') && el.closest('.field').querySelector('.range-val');
+      if (out) out.textContent = el.value + '%';
+    }
   });
 
   $('#body-toggles').innerHTML = toggleRow('按身高体重自动计算目标', 'body.use_algorithm', cfg.body.use_algorithm);

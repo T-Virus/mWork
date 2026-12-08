@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('deskAPI', {
+  platform: process.platform,
   getState: () => ipcRenderer.invoke('state:get'),
   getConfig: () => ipcRenderer.invoke('config:get'),
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
@@ -23,6 +24,7 @@ contextBridge.exposeInMainWorld('deskAPI', {
   importConfig: () => ipcRenderer.invoke('import:config'),
   clearData: (scope) => ipcRenderer.invoke('data:clear', scope),
   closeSummary: () => ipcRenderer.invoke('summary:close'),
+  fitSummary: (h) => ipcRenderer.send('summary:fit', h),
   dismissCard: () => ipcRenderer.invoke('summary:card-dismiss'),
   yesterdaySummary: () => ipcRenderer.invoke('summary:yesterday'),
   exportDiagnostics: () => ipcRenderer.invoke('diagnostics:export'),

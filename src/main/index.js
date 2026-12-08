@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { app, ipcMain, BrowserWindow, dialog } = require('electron');
+const { app, ipcMain, BrowserWindow, dialog, Menu } = require('electron');
 
 // 纯 2D 托盘工具：禁用 GPU 硬件加速，避免独显笔记本上的额外能耗。
 // 必须在 app ready 之前调用；ELECTRON_RUN_AS_NODE=1 时 require('electron')
@@ -23,6 +23,24 @@ const { TrayManager } = require('./tray');
 const { isForegroundFullscreen } = require('./system');
 
 const ICON = path.join(__dirname, '..', '..', 'assets', 'icons', 'app.png');
+
+/**
+ * 去掉 Electron 自带的 File / Edit / View / Window / Help 菜单。
+ * Windows/Linux 直接置空；macOS 保留「应用 + 编辑 + 窗口」三项系统菜单，
+ * 否则 Cmd+Q / Cmd+C / Cmd+V 这些系统级快捷键会失效。
+ */
+function installAppMenu() {
+  if (!Menu || typeof Menu.setApplicationMenu !== 'function') return;
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    { role: 'windowMenu' }
+  ]));
+}
 
 let config;
 let engine;
@@ -154,7 +172,10 @@ function buildEffectPayload(keys, opts) {
     texts,
     totalMs: o.totalMs || EFFECT_TOTAL_MS,
     sound: config.presentation.sound,
-    volume: config.presentation.volume
+    volume: config.presentation.volume,
+    // 全屏动效整体不透明度（0.2–1）：桌面透出多少由用户自己定
+    opacity: Math.min(1, Math.max(0.2, (config.presentation.effect_opacity == null
+      ? 80 : Number(config.presentation.effect_opacity)) / 100))
   };
 }
 
@@ -599,6 +620,7 @@ function registerIPC() {
     storage.saveConfig(config);
     engine.config = config;
     if (idle) idle.config = config;
+    if (windows) windows.config = config;   // 确认框等窗口按最新主题着色
     app.setLoginItemSettings({ openAtLogin: !!config.system.autostart });
     engine.rebuild();
     refreshAfternoonEnd();
@@ -736,18 +758,20 @@ function registerIPC() {
       filters: [{ name: 'JSON 文件', extensions: ['json'] }]
     });
     if (canceled || !filePaths.length) return { ok: false, canceled: true };
-    const { response } = await dialog.showMessageBox({
-      type: 'warning',
-      buttons: ['取消', '确认覆盖'],
-      defaultId: 0,
-      message: '导入将覆盖当前配置，确定继续吗？'
+    const ok = await windows.confirm({
+      title: '导入配置',
+      message: '导入将覆盖当前配置，确定继续吗？',
+      detail: '当前的身高体重、提醒间隔与作息设置都会被文件里的内容替换。',
+      confirmText: '覆盖导入',
+      tone: 'danger'
     });
-    if (response !== 1) return { ok: false, canceled: true };
+    if (!ok) return { ok: false, canceled: true };
     try {
       const imported = storage.importConfig(fs.readFileSync(filePaths[0], 'utf8'));
       config = imported;
       engine.config = config;
       if (idle) idle.config = config;
+      if (windows) windows.config = config;
       engine.rebuild();
       refreshAfternoonEnd();
       app.setLoginItemSettings({ openAtLogin: !!config.system.autostart });
@@ -759,13 +783,16 @@ function registerIPC() {
   });
 
   ipcMain.handle('data:clear', async (e, scope) => {
-    const { response } = await dialog.showMessageBox({
-      type: 'warning',
-      buttons: ['取消', '确认清空'],
-      defaultId: 0,
-      message: scope === 'today' ? '确定清空今日记录吗？' : '确定清空全部历史记录吗？此操作不可撤销。'
+    const ok = await windows.confirm({
+      title: scope === 'today' ? '清空今日记录' : '清空全部记录',
+      message: scope === 'today' ? '确定清空今日记录吗？' : '确定清空全部历史记录吗？',
+      detail: scope === 'today'
+        ? '今日的饮水、起身、护眼记录会归零，配置不受影响。'
+        : '此操作不可撤销，历史统计与今日记录都会被删除。',
+      confirmText: '清空',
+      tone: 'danger'
     });
-    if (response !== 1) return false;
+    if (!ok) return false;
     storage.clearData(scope);
     storage.log('info', 'data.cleared', { result: scope });
     return true;
@@ -789,12 +816,12 @@ function registerIPC() {
       filters: [{ name: '日志文件', extensions: ['log', 'txt'] }]
     });
     if (canceled || !filePath) return { ok: false };
-    const { response } = await dialog.showMessageBox({
-      type: 'info',
-      buttons: ['取消', '确认导出'],
-      message: '导出内容仅含时间戳、状态切换、错误码与配置项名，不含身高、体重、饮水毫升值与作息时间原值。'
+    const ok = await windows.confirm({
+      title: '导出诊断日志',
+      message: '导出内容仅含时间戳、状态切换、错误码与配置项名，不含身高、体重、饮水毫升值与作息时间原值。',
+      confirmText: '确认导出'
     });
-    if (response !== 1) return { ok: false };
+    if (!ok) return { ok: false };
     fs.writeFileSync(filePath, storage.readDiagnosticsLog(), 'utf8');
     return { ok: true, filePath };
   });
@@ -918,6 +945,7 @@ app.on('ready', () => {
     return;
   }
   storage.init();
+  installAppMenu();
   firstRun = !fs.existsSync(storage.configPath());
   config = storage.loadConfig();
   summaryFlags = loadFlags();
@@ -942,8 +970,7 @@ app.on('ready', () => {
 
   tray = new TrayManager({
     getConfig: () => config,
-    dismissOverlays: () => windows ? windows.dismissOverlaysForDialog() : null,
-    getDialogParent: () => windows ? windows.dialogParent() : null,
+    confirm: (opts) => (windows ? windows.confirm(opts) : Promise.resolve(false)),
     onAction: (action, value) => {
       if (action === 'mute') toggleMute();
       else onTrayAction(action, value);

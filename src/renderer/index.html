@@ -9,11 +9,26 @@
 <body>
   <div id="app">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark">✚</span><span>健康提醒助手</span></div>
-      <button class="nav-btn active" data-page="home"><span class="nav-icon">⌂</span>首页</button>
-      <button class="nav-btn" data-page="stats"><span class="nav-icon">▤</span>统计</button>
-      <button class="nav-btn" data-page="settings"><span class="nav-icon">⚙</span>设置</button>
-      <button class="nav-btn" data-page="about"><span class="nav-icon">ⓘ</span>关于</button>
+      <div class="brand">
+        <span class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 13h4l2.5-6 4 12 2.5-6h5"/>
+          </svg>
+        </span>
+        <span>健康提醒助手</span>
+      </div>
+      <button class="nav-btn active" data-page="home">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg></span>首页
+      </button>
+      <button class="nav-btn" data-page="stats">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 19h16"/><rect x="7" y="11" width="3" height="5" rx="1"/><rect x="12.5" y="7.5" width="3" height="8.5" rx="1"/><rect x="18" y="13" width="3" height="3" rx="1"/></svg></span>统计
+      </button>
+      <button class="nav-btn" data-page="settings">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 9 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 4.6 15a1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 4.6 9a1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 9 4.6 1.6 1.6 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg></span>设置
+      </button>
+      <button class="nav-btn" data-page="about">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M12 11v5.2"/><circle cx="12" cy="8.1" r=".9" fill="currentColor" stroke="none"/></svg></span>关于
+      </button>
       <div class="sidebar-footer">
         纯本地运行 · 零网络<br>数据仅存本机
       </div>
@@ -175,6 +190,11 @@
                 <div class="field"><label>提示音</label><select data-cfg="presentation.sound"><option value="builtin1">内置 1</option><option value="builtin2">内置 2</option><option value="builtin3">内置 3</option></select></div>
                 <div class="field"><label>音量（0–100）</label><input type="number" min="0" max="100" data-cfg="presentation.volume"></div>
                 <div class="field"><label>弹窗自动关闭</label><select data-cfg="presentation.auto_close_sec"><option value="30">30 秒</option><option value="60">60 秒</option><option value="90">90 秒</option><option value="0">不关闭</option></select></div>
+                <div class="field" style="grid-column:1/-1">
+                  <label>全屏动画透明度 <b class="range-val">80%</b></label>
+                  <input type="range" min="20" max="100" step="5" data-cfg="presentation.effect_opacity">
+                  <div class="hint" style="margin-top:6px">越低桌面越清楚、动效越轻；文案始终不透明，方便阅读。</div>
+                </div>
               </div>
               <div id="presentation-toggles" style="margin-top:12px"></div>
               <div class="hint">内置三档提示音可切换，音量 0–100；气泡通知关闭后仅在主窗口与弹窗内提示。</div>
@@ -230,7 +250,7 @@
           <h3 class="card-title">隐私承诺</h3>
           <p style="font-size:13px;line-height:1.8;color:var(--text-2);margin:0">
             本软件全程零网络请求，断网可运行全部功能。所有数据仅存储在本机
-            <code>%APPDATA%\DeskHealth\</code>，不采集键盘内容、鼠标坐标、屏幕画面或窗口标题。
+            <code id="data-path">%APPDATA%\DeskHealth\</code>，不采集键盘内容、鼠标坐标、屏幕画面或窗口标题。
             卸载时可选择一并删除数据目录。
           </p>
         </div>
