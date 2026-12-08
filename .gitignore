@@ -12,6 +12,7 @@ venv/
 # 运行时产物（由程序自动生成，不入库）
 storage/
 dist/
+dist-mac/
 offline_client/__pycache__/
 CosyVoice/pretrained_models/
 

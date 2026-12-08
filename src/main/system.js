@@ -10,8 +10,15 @@ let cached = { at: 0, value: false };
  * 通过 PowerShell 调用 user32.dll 读取前台窗口矩形，仅取几何信息，
  * 不读取窗口标题、内容或按键。失败时返回 false，不影响主流程。
  * 结果缓存 5 秒，避免频繁启动 PowerShell。
+ *
+ * 仅 Windows 实现：macOS 上读取其它应用窗口需要屏幕录制授权，
+ * 这里直接返回 false（即不做全屏抑制），避免每次空跑一个必然失败的子进程。
  */
+const IS_WINDOWS = process.platform === 'win32';
+
 function isForegroundFullscreen(callback) {
+  if (!IS_WINDOWS) return callback(false);
+
   const now = Date.now();
   if (now - cached.at < 5000) return callback(cached.value);
 

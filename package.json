@@ -10,7 +10,11 @@
     "start": "electron .",
     "test": "node tests/run-tests.js",
     "dist": "electron-builder --win --x64",
-    "dist:dir": "electron-builder --win --x64 --dir"
+    "dist:dir": "electron-builder --win --x64 --dir",
+    "icon:mac": "node scripts/make-mac-icon.js",
+    "dist:mac": "electron-builder --mac --x64 --arm64 --publish never",
+    "dist:mac:docker": "bash docker/macos/build-mac.sh",
+    "verify:mac": "node scripts/verify-mac-build.js"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -26,7 +30,9 @@
     "files": [
       "src/**/*",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "!assets/entitlements.mac.plist",
+      "!assets/icons/icon-1024.png"
     ],
     "win": {
       "target": [
@@ -36,6 +42,45 @@
         }
       ],
       "icon": "assets/icons/app.ico"
+    },
+    "mac": {
+      "category": "public.app-category.healthcare-fitness",
+      "icon": "assets/icons/app.icns",
+      "minimumSystemVersion": "10.15",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "assets/entitlements.mac.plist",
+      "entitlementsInherit": "assets/entitlements.mac.plist",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["x64", "arm64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64", "arm64"]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "${productName} ${version}",
+      "window": {
+        "width": 560,
+        "height": 400
+      },
+      "contents": [
+        {
+          "x": 150,
+          "y": 190
+        },
+        {
+          "x": 410,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
