@@ -7,7 +7,7 @@ const {
   DEFAULT_CONFIG,
   WORKDAY_CUTOFF_HOUR
 } = require('./constants');
-const { addDays, localDateStr } = require('./scheduler');
+const { addDays, localDateStr, workdayOf, validateSchedule } = require('./scheduler');
 
 let ROOT = null;
 let DATA_DIR = null;
@@ -176,7 +176,56 @@ function saveConfig(config) {
   return true;
 }
 
-/** 导入配置（校验版本，高版本拒绝） */
+/**
+ * 配置有效性校验。设置页保存与配置导入共用同一套规则，
+ * 避免导入路径绕过校验后写入非法作息/身体数据导致引擎重建异常。
+ */
+function validateConfig(cfg) {
+  if (!isPlainObject(cfg)) return { ok: false, message: '配置格式不正确' };
+  const sc = validateSchedule(cfg.schedule || {});
+  if (!sc.ok) return sc;
+
+  const b = cfg.body || {};
+  if (!(b.height_cm >= 120 && b.height_cm <= 230) ||
+      !(b.weight_kg >= 30 && b.weight_kg <= 200)) {
+    return { ok: false, message: '身高需 120–230 cm，体重需 30–200 kg' };
+  }
+  const inRange = (v, lo, hi) => {
+    const n = Number(v);
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(n) && n >= lo && n <= hi;
+  };
+  if (b.manual_target_ml !== null && b.manual_target_ml !== undefined &&
+      !inRange(b.manual_target_ml, 1500, 3000)) {
+    return { ok: false, message: '手动目标需 1500–3000 ml' };
+  }
+  if (!inRange(cfg.cup_ml, 50, 1000)) return { ok: false, message: '单杯容量需 50–1000 ml' };
+
+  const p = cfg.presentation || {};
+  if (!inRange(p.volume, 0, 100)) return { ok: false, message: '音量需 0–100' };
+  if (!inRange(p.auto_close_sec, 0, 600)) return { ok: false, message: '弹窗自动关闭时间需 0–600 秒' };
+  if (!['builtin1', 'builtin2', 'builtin3'].includes(p.sound)) {
+    return { ok: false, message: '提示音选项无效' };
+  }
+
+  const i = cfg.idle || {};
+  if (!inRange(i.threshold_min, 1, 60)) return { ok: false, message: '空闲阈值需 1–60 分钟' };
+  if (!['A', 'B'].includes(i.strategy)) return { ok: false, message: '离开策略无效' };
+
+  const s = cfg.scene || {};
+  if (!inRange(s.focus_min, 1, 240) || !inRange(s.meeting_min, 1, 240) ||
+      !inRange(s.overtime_hours, 1, 8)) {
+    return { ok: false, message: '场景时长需 1–240 分钟，加班步长需 1–8 小时' };
+  }
+
+  const r = cfg.rest_days || {};
+  if (!Array.isArray(r.workdays) ||
+      r.workdays.some(d => !Number.isInteger(Number(d)) || Number(d) < 1 || Number(d) > 7)) {
+    return { ok: false, message: '工作日设置无效' };
+  }
+  return { ok: true };
+}
+
+/** 导入配置（校验版本与内容，高版本拒绝） */
 function importConfig(jsonText) {
   const parsed = JSON.parse(jsonText);
   if (!isPlainObject(parsed)) throw new Error('配置格式不正确');
@@ -184,6 +233,8 @@ function importConfig(jsonText) {
   if (version > 2) throw new Error('配置来自更高版本，无法导入');
   const migrated = migrateConfig(parsed);
   const normalized = fillDefaults(migrated, DEFAULT_CONFIG);
+  const check = validateConfig(normalized);
+  if (!check.ok) throw new Error(check.message);
   saveConfig(normalized);
   return normalized;
 }
@@ -364,7 +415,9 @@ function readDiagnosticsLog() {
 
 function clearData(scope) {
   if (scope === 'today') {
-    const day = localDateStr(Date.now());
+    // 与 readWorkdayEvents 口径一致：0:00–4:00 归属前一工作日，
+    // 必须按工作日本身而非自然日清理，否则凌晨清空会清错日期。
+    const day = workdayOf(Date.now());
     for (const f of [eventPath(day), eventPath(addDays(day, 1))]) {
       if (fs.existsSync(f)) fs.writeFileSync(f, '', 'utf8');
     }
@@ -378,7 +431,7 @@ function clearData(scope) {
 
 module.exports = {
   init, getRoot, configPath, backupPath, eventPath, summaryPath, logPath,
-  atomicWrite, log, loadConfig, saveConfig, importConfig, exportConfig,
+  atomicWrite, log, loadConfig, saveConfig, validateConfig, importConfig, exportConfig,
   appendEvent, getEventVersion, readEventFile, readWorkdayEvents,
   loadSummary, saveSummary, rebuildMonth,
   exportCSV, cleanup, clearData, readDiagnosticsLog

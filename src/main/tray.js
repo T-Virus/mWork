@@ -2,7 +2,6 @@
 
 const path = require('path');
 const { Tray, Menu, nativeImage, dialog } = require('electron');
-const { COPY } = require('./constants');
 
 const ICON_DIR = path.join(__dirname, '..', '..', 'assets', 'icons');
 
@@ -14,6 +13,7 @@ const ICON_DIR = path.join(__dirname, '..', '..', 'assets', 'icons');
 class TrayManager {
   constructor(opts) {
     this.onAction = opts.onAction || (() => {});
+    this.getConfig = opts.getConfig || (() => ({}));
     this.state = 'normal';
     this.overtime = false;
     this.mode = 'normal';
@@ -78,7 +78,8 @@ class TrayManager {
       if (this.overtime) tip += ' · 加班中';
       this.tray.setToolTip(tip);
     }
-    const menuKey = this.mode + '|' + this.muted + '|' + this.overtime;
+    const step = Number((this.getConfig() || {}).scene?.overtime_hours) || 1;
+    const menuKey = this.mode + '|' + this.muted + '|' + this.overtime + '|' + step;
     if (menuKey !== this.lastMenuKey) {
       this.lastMenuKey = menuKey;
       this._buildMenu();
@@ -112,10 +113,10 @@ class TrayManager {
       { type: 'separator' },
       {
         label: '临时延长今日时段',
-        submenu: [1, 2, 3].map(h => ({
-          label: '延长 ' + h + ' 小时',
-          click: () => this.onAction('overtime', h)
-        }))
+        submenu: [1, 2, 3].map(n => {
+          const h = n * (Number((this.getConfig() || {}).scene?.overtime_hours) || 1);
+          return { label: '延长 ' + h + ' 小时', click: () => this.onAction('overtime', h) };
+        })
       },
       {
         label: '结束加班',

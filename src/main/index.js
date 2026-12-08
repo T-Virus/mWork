@@ -108,7 +108,7 @@ function persistSummary(workday) {
 }
 
 function showToast(text) {
-  tray.showMessage(text);
+  if (!config || config.presentation.balloon !== false) tray.showMessage(text);
   windows.sendToMain('toast', text);
 }
 
@@ -169,7 +169,9 @@ function buildAlertPayload(alert) {
     bodies,
     guides: guides.slice(0, 8),
     snoozeAllowed: alert.snoozeAllowed,
-    autoCloseSec: config.presentation.auto_close_sec
+    autoCloseSec: config.presentation.auto_close_sec,
+    sound: config.presentation.sound,
+    volume: config.presentation.volume
   };
 }
 
@@ -217,6 +219,17 @@ function triggerSummary(isOvertimeEnd = false) {
   _presentSummary(isOvertimeEnd);
 }
 
+/** 连续达标天数：基于近 90 天每日完成率，当日小结与昨日卡片共用同一口径 */
+function consecutiveGoalDays(wd) {
+  const sameDayStats = {};
+  for (let i = 0; i < 90; i++) {
+    const day = scheduler.addDays(wd, -i);
+    const r = storage.readWorkdayEvents(day);
+    if (r.events.length) sameDayStats[day] = stats.computeDayStats(r.events, config, day);
+  }
+  return stats.consecutiveGoalDays(sameDayStats, wd);
+}
+
 function _presentSummary(isOvertimeEnd) {
   const wd = engine.workday;
   const { events } = storage.readWorkdayEvents(wd);
@@ -233,13 +246,7 @@ function _presentSummary(isOvertimeEnd) {
   const lastWeek = lwEvents.length ? stats.computeDayStats(lwEvents, config, lwWd) : null;
 
   // 连续达标天数须基于每日完成率，而非"弹过小结"的记录
-  const sameDayStats = {};
-  for (let i = 0; i < 90; i++) {
-    const day = scheduler.addDays(wd, -i);
-    const r = storage.readWorkdayEvents(day);
-    if (r.events.length) sameDayStats[day] = stats.computeDayStats(r.events, config, day);
-  }
-  const consecutive = stats.consecutiveGoalDays(sameDayStats, wd);
+  const consecutive = consecutiveGoalDays(wd);
 
   const payload = summaryMod.buildSummary({
     stats: s,
@@ -360,7 +367,8 @@ function registerIPC() {
     const lastWeek = lwEvents.length ? stats.computeDayStats(lwEvents, config, lw) : null;
     return summaryMod.buildSummary({
       stats: s, yesterday, lastWeek, config, events: r.events,
-      workday: wd, overtimeHours: 0, isOvertimeEnd: false
+      workday: wd, overtimeHours: 0, isOvertimeEnd: false,
+      consecutiveDays: consecutiveGoalDays(wd)
     });
   });
 
@@ -369,13 +377,8 @@ function registerIPC() {
   ipcMain.handle('config:set', (e, patch) => {
     const candidate = JSON.parse(JSON.stringify(config));
     deepMerge(candidate, patch);
-    const check = scheduler.validateSchedule(candidate.schedule);
+    const check = storage.validateConfig(candidate);
     if (!check.ok) return { ok: false, error: check.message };
-    const b = candidate.body;
-    if (!(b.height_cm >= 120 && b.height_cm <= 230) ||
-        !(b.weight_kg >= 30 && b.weight_kg <= 200)) {
-      return { ok: false, error: '身高需 120–230 cm，体重需 30–200 kg' };
-    }
     const scheduleChanged = JSON.stringify(config.schedule) !== JSON.stringify(candidate.schedule);
     config = candidate;
     storage.saveConfig(config);
@@ -384,6 +387,7 @@ function registerIPC() {
     app.setLoginItemSettings({ openAtLogin: !!config.system.autostart });
     engine.rebuild();
     refreshAfternoonEnd();
+    if (tray) tray.setState({}); // 加班步长变更需立即重建托盘菜单
     if (scheduleChanged) showToast(C.COPY.toast.scheduleUpdated);
     return { ok: true, config };
   });
@@ -517,6 +521,8 @@ function registerIPC() {
       if (idle) idle.config = config;
       engine.rebuild();
       refreshAfternoonEnd();
+      app.setLoginItemSettings({ openAtLogin: !!config.system.autostart });
+      if (tray) tray.setState({});
       return { ok: true, config };
     } catch (e) {
       return { ok: false, error: e.message };
@@ -689,10 +695,13 @@ app.on('ready', () => {
     onSummaryClosed: () => saveFlags()
   });
 
-  tray = new TrayManager({ onAction: (action, value) => {
-    if (action === 'mute') toggleMute();
-    else onTrayAction(action, value);
-  } });
+  tray = new TrayManager({
+    getConfig: () => config,
+    onAction: (action, value) => {
+      if (action === 'mute') toggleMute();
+      else onTrayAction(action, value);
+    }
+  });
   tray.create();
 
   engine = newEngine();

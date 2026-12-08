@@ -173,10 +173,19 @@ function renderHome() {
 
   const sig = [d.water_ml, d.water_target, d.sit_cnt, d.eye_cnt, d.max_sit_min,
     d.max_focus_min, d.skip_rate, JSON.stringify(state.preview),
-    state.summaryFlags && state.summaryFlags['yesterdayCard'], cfg.cup_ml
+    state.summaryFlags && state.summaryFlags['yesterdayCard'], cfg.cup_ml,
+    cfg.scene && cfg.scene.overtime_hours
   ].join('|');
   if (sig === homeDataSignature) return;
   homeDataSignature = sig;
+
+  // 按钮文案随配置变化：单杯容量与加班步长不是创建时一次的静态值
+  const otStep = Number((cfg.scene || {}).overtime_hours) || 1;
+  $$('#page-home [data-ot]').forEach(b => {
+    b.textContent = '延长 ' + (Number(b.dataset.ot) * otStep) + ' 小时';
+  });
+  const waterBtn = $('#quick-actions [data-quick="water"]');
+  if (waterBtn) waterBtn.textContent = '记一杯水（' + cfg.cup_ml + ' ml）';
 
   const target = d.water_target || 2100;
   const pct = Math.min(100, Math.round((d.water_ml / target) * 100));
@@ -236,9 +245,11 @@ $$('#mode-row .btn').forEach(b => b.addEventListener('click', async () => {
   await refresh();
 }));
 $$('#page-home [data-ot]').forEach(b => b.addEventListener('click', async () => {
-  await api.setOvertime(Number(b.dataset.ot));
+  const step = Number((state.config.scene || {}).overtime_hours) || 1;
+  const hours = Number(b.dataset.ot) * step;
+  await api.setOvertime(hours);
   await refresh();
-  showToast('已延长加班 ' + b.dataset.ot + ' 小时');
+  showToast('已延长加班 ' + hours + ' 小时');
 }));
 $('#ot-end').addEventListener('click', async () => {
   await api.endOvertime();
@@ -349,6 +360,13 @@ function bindToggles() {
   });
 }
 
+const NUMERIC_CONFIG_PATHS = new Set([
+  'body.height_cm', 'body.weight_kg', 'body.manual_target_ml',
+  'presentation.volume', 'presentation.auto_close_sec',
+  'idle.threshold_min', 'cup_ml',
+  'scene.overtime_hours', 'scene.focus_min', 'scene.meeting_min'
+]);
+
 function bindConfigInputs() {
   $$('[data-cfg]').forEach(el => {
     if (el.dataset.bound) return;
@@ -356,7 +374,8 @@ function bindConfigInputs() {
     const handler = async () => {
       const path = el.dataset.cfg;
       let value;
-      if (el.type === 'number') value = el.value === '' ? null : Number(el.value);
+      if (el.value === '' && el.type === 'number') value = null;
+      else if (NUMERIC_CONFIG_PATHS.has(path)) value = Number(el.value);
       else value = el.value;
       const patch = {};
       setPath(patch, path, value);
@@ -383,8 +402,7 @@ function renderSettings() {
     toggleRow('补水提醒（30 分钟）', 'toggles.water', cfg.toggles.water) +
     toggleRow('久坐提醒（45 分钟）', 'toggles.sit', cfg.toggles.sit);
   $('#presentation-toggles').innerHTML =
-    toggleRow('气泡通知', 'presentation.balloon', cfg.presentation.balloon) +
-    toggleRow('三级全屏休息页（默认关）', 'presentation.fullscreen', cfg.presentation.fullscreen);
+    toggleRow('气泡通知', 'presentation.balloon', cfg.presentation.balloon);
   $('#idle-toggles').innerHTML = toggleRow('启用空闲检测', 'idle.enabled', cfg.idle.enabled,
     '仅读取系统空闲时长，不读取输入内容');
   $('#scene-toggles').innerHTML = toggleRow('午休唤醒（默认关）', 'scene.nap_wake', cfg.scene.nap_wake,

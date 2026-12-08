@@ -7,7 +7,45 @@ let dragging = false;
 let lastX = 0;
 let lastY = 0;
 
+// 三种内置提示音：不同音阶组合，音量按配置百分比缩放（上限 0.3 避免刺耳）。
+// 音频上下文在弹窗创建时惰性初始化，播放失败不影响提醒本身。
+let audioCtx = null;
+function playChime(sound, volume) {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    audioCtx = audioCtx || new AudioCtx();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const notes = {
+      builtin1: [523.25, 659.25, 783.99],
+      builtin2: [440.00, 554.37, 659.25],
+      builtin3: [659.25, 830.61, 987.77]
+    }[sound] || [523.25];
+    const level = Math.max(0, Math.min(100, Number(volume) || 0)) / 100 * 0.3;
+    if (level <= 0) return;
+    const master = audioCtx.createGain();
+    master.gain.value = level;
+    master.connect(audioCtx.destination);
+    const t0 = audioCtx.currentTime;
+    notes.forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = t0 + i * 0.14;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(1, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.45);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(start);
+      osc.stop(start + 0.5);
+    });
+  } catch (e) { /* 提示音失败不影响提醒本身 */ }
+}
+
 alertAPI.onPayload(p => {
+  playChime(p.sound, p.volume);
   $('#alert-title').textContent = p.headline || p.title || '健康提醒';
   const lines = [];
   lines.push('<div class="headline">' + escapeHtml(p.title) + '</div>');

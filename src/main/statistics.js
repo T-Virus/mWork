@@ -209,17 +209,21 @@ function computeDayStats(events, config, workday, overtimeHours = 0) {
   }
   const alertCount = groups.size;
   let completedAlerts = 0;
+  let skippedAlerts = 0;
   for (const list of groups.values()) {
     const typesInAlert = new Set(list.map(e => e.type).filter(t => TYPES.includes(t)));
     const completedTypes = new Set(list.filter(e => e.event === 'complete').map(e => e.type));
     if (typesInAlert.size > 0 && Array.from(typesInAlert).every(t => completedTypes.has(t))) {
       completedAlerts++;
     }
+    // 跳过率按弹窗计：一次三合一点"跳过"产生 3 条事件，但只算 1 次跳过。
+    // snooze 不算跳过——稍后仍会再弹，最终以 complete/skip/auto_close 收口。
+    if (list.some(e => e.event === 'skip' || e.event === 'auto_close')) skippedAlerts++;
   }
 
   const target = waterTarget(config);
   const completionRate = alertCount > 0 ? completedAlerts / alertCount : 0;
-  const skipRate = alertCount > 0 ? (skipCnt + autoCloseCnt) / alertCount : 0;
+  const skipRate = alertCount > 0 ? skippedAlerts / alertCount : 0;
 
   return {
     date: workday,

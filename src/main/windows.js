@@ -89,7 +89,9 @@ class WindowManager {
   showMain(page = 'home') {
     this._cancelIdleClose();
     const needNav = page !== 'home';
-    if (needNav) this.pendingPage = page;
+    // 同步为本次目标页：主窗口被延迟销毁后重建时，did-finish-load
+    // 应导航到本次请求的页面，而不是上一次的残留页。
+    this.pendingPage = page;
     const win = this.createMain();
     if (win.isMinimized()) win.restore();
     win.show();

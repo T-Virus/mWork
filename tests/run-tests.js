@@ -8,6 +8,7 @@ const scheduler = require('../src/main/scheduler');
 const stats = require('../src/main/statistics');
 const summary = require('../src/main/summary');
 const { TimerEngine } = require('../src/main/timerEngine');
+const storage = require('../src/main/storage');
 
 let passed = 0;
 let failed = 0;
@@ -430,6 +431,62 @@ test('作息变更后缓存的下一小时预览随网格更新', () => {
   } finally {
     Date.now = real;
   }
+});
+
+// ---------- 全量核查修复回归 ----------
+test('三合一点一次跳过，跳过率按弹窗计为 100% 而非 300%', () => {
+  const ts = new Date(scheduler.dateAt('2026-12-08', 9 * 60 + 20)).toISOString();
+  const ev = ['eye', 'water', 'sit'].map(t => ({
+    ts, workday: '2026-12-08', type: t, event: 'skip', value: null
+  }));
+  const s = stats.computeDayStats(ev, cfg, '2026-12-08');
+  assert.strictEqual(s.skip_cnt, 3);
+  assert.strictEqual(s.alert_count, 1);
+  assert.strictEqual(s.skip_rate, 1);
+});
+
+test('稍后不算跳过：snooze 后完成不拉高跳过率', () => {
+  const ev = [{
+    ts: new Date(scheduler.dateAt('2026-12-08', 9 * 60 + 20)).toISOString(),
+    workday: '2026-12-08', type: 'eye', event: 'snooze', value: null
+  }, {
+    ts: new Date(scheduler.dateAt('2026-12-08', 9 * 60 + 25)).toISOString(),
+    workday: '2026-12-08', type: 'eye', event: 'complete', value: null
+  }];
+  const s = stats.computeDayStats(ev, cfg, '2026-12-08');
+  assert.strictEqual(s.skip_rate, 0);
+});
+
+test('FR-17：加班 ≥2 小时且完成率高，仍保留恢复建议', () => {
+  const s = {
+    water_ml: 2000, eye_cnt: 10, sit_cnt: 5,
+    max_sit_min: 30, max_focus_min: 40,
+    completion_rate: 0.85, overtime_min: 180
+  };
+  const r = summary.buildSummary({
+    stats: s, yesterday: null, lastWeek: null,
+    config: cfg, events: [], workday: '2026-12-08'
+  });
+  assert.ok(r.modules.advice.some(a => a.includes('提前入睡')),
+    '恢复建议不得被"保持节奏"覆盖');
+  assert.ok(r.modules.advice.some(a => a.includes('保持')));
+});
+
+test('配置校验：非法作息/身体/场景字段被拒绝，导入路径同样生效', () => {
+  assert.strictEqual(storage.validateConfig(cfg).ok, true);
+  const badSchedule = JSON.parse(JSON.stringify(cfg));
+  badSchedule.schedule.pm_start = '19:00';
+  assert.strictEqual(storage.validateConfig(badSchedule).ok, false);
+  const badBody = JSON.parse(JSON.stringify(cfg));
+  badBody.body.height_cm = 999;
+  assert.strictEqual(storage.validateConfig(badBody).ok, false);
+  const badScene = JSON.parse(JSON.stringify(cfg));
+  badScene.scene.focus_min = -1;
+  assert.strictEqual(storage.validateConfig(badScene).ok, false);
+  const badVolume = JSON.parse(JSON.stringify(cfg));
+  badVolume.presentation.volume = 200;
+  assert.strictEqual(storage.validateConfig(badVolume).ok, false);
+  assert.throws(() => storage.importConfig(JSON.stringify(badSchedule)));
 });
 
 console.log('\n=== 结果：' + passed + ' 通过 / ' + failed + ' 失败 ===\n');

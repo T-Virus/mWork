@@ -72,11 +72,18 @@ function buildSummary(p) {
     if (recovering && rule.id !== 'overtime' && rule.id !== 'good') continue;
     if (rule.test(stats, adviceCtx)) advice.push(rule.text);
   }
-  // 至少给 1 条、至多 3 条；若"完成率≥80%"命中则只给肯定+保持
+  // 完成率 ≥80% 时收敛为肯定 + 保持，但加班 ≥2 小时的恢复建议必须保留：
+  // FR-17 要求加班场景"只给恢复类建议"，不能被"保持节奏"整体覆盖。
   if (adviceCtx.completionRate >= 0.8) {
-    advice.length = 0;
+    const keep = [];
+    if (recovering) {
+      const overtime = ADVICE_RULES.find(r => r.id === 'overtime');
+      if (overtime && overtime.test(stats, adviceCtx)) keep.push(overtime.text);
+    }
     const good = ADVICE_RULES.find(r => r.id === 'good');
-    if (good) advice.push(good.text);
+    if (good) keep.push(good.text);
+    advice.length = 0;
+    advice.push(...keep);
   }
   if (advice.length === 0) {
     advice.push('今晚给自己留 10 分钟放松，早点休息。');
