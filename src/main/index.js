@@ -276,6 +276,16 @@ function refreshAfternoonEnd() {
   cachedAfternoonEnd = afternoon ? afternoon.end : 0;
 }
 
+/** 下班倒计时：按当天实际段（含加班）计算剩余时间与进度，休息日/清晨不显示 */
+function offWorkInfo(now) {
+  if (engine.isRestDay) return null;
+  const info = scheduler.offWorkProgress(
+    config.schedule, engine.workday, engine.overtimeHours, now
+  );
+  if (!info) return null;
+  return { ...info, overtime: engine.overtimeHours > 0 };
+}
+
 function startTick() {
   if (tickTimer) clearInterval(tickTimer);
   refreshAfternoonEnd();
@@ -318,7 +328,8 @@ function startTick() {
         windows.sendToMain('tick', {
           snapshot: snap,
           stats: todayStats(snap.workday),
-          preview: snap.nextHour
+          preview: snap.nextHour,
+          offWork: offWorkInfo(now)
         });
       }
       if (++persistTick >= 600) { persistTick = 0; persistSummary(); }
@@ -329,6 +340,7 @@ function startTick() {
 }
 
 function registerIPC() {
+  ipcMain.handle('alert:get-payload', () => windows.getPendingPayload());
   ipcMain.on('alert-hover', (e, paused) => windows.setHover(paused));
   ipcMain.on('alert-drag', (e, dx, dy) => windows.moveAlert(dx, dy));
 
@@ -340,6 +352,7 @@ function registerIPC() {
       config,
       stats: todayStats(snap.workday),
       preview: snap.nextHour,
+      offWork: offWorkInfo(Date.now()),
       firstRun,
       summaryFlags,
       partialCorrupt,

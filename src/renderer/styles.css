@@ -120,6 +120,34 @@ button { cursor: pointer; }
 .countdown .unit { font-size: 12px; color: var(--text-3); }
 .countdown .foot { font-size: 12px; color: var(--text-3); margin-top: 6px; }
 
+/* 下班倒计时 */
+.offwork-card { margin-top: 16px; }
+.offwork-top {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px; margin-bottom: 12px;
+}
+.offwork-remain {
+  font-size: 26px; font-weight: 700; line-height: 1;
+  font-variant-numeric: tabular-nums; color: var(--primary-dark);
+  white-space: nowrap;
+}
+.offwork-remain.urgent { color: var(--danger); }
+.offwork-remain.done { color: var(--text-3); font-size: 18px; }
+.offwork-bar {
+  height: 10px; border-radius: 5px; background: #edf2f1;
+  overflow: hidden;
+}
+.offwork-bar > i {
+  display: block; height: 100%; width: 0; border-radius: 5px;
+  background: linear-gradient(90deg, var(--primary), #6fc2b6);
+  transition: width .8s linear;
+}
+.offwork-foot {
+  display: flex; justify-content: space-between;
+  font-size: 11px; color: var(--text-3); margin-top: 6px;
+}
+body.dark .offwork-bar { background: #2d3b3e; }
+
 /* 数据条 */
 .data-row { display: flex; flex-wrap: wrap; gap: 24px; }
 .data-item { min-width: 88px; }

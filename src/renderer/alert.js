@@ -44,12 +44,17 @@ function playChime(sound, volume) {
   } catch (e) { /* 提示音失败不影响提醒本身 */ }
 }
 
-alertAPI.onPayload(p => {
+let renderedId = null;
+
+function renderPayload(p) {
+  if (!p || p.id === renderedId) return; // 推送与拉取都会到达，只渲染一次
+  renderedId = p.id;
   playChime(p.sound, p.volume);
   $('#alert-title').textContent = p.headline || p.title || '健康提醒';
   const lines = [];
   lines.push('<div class="headline">' + escapeHtml(p.title) + '</div>');
-  for (const body of p.bodies || []) {
+  const bodies = p.bodies && p.bodies.length ? p.bodies : ['请按需活动一下，注意休息。'];
+  for (const body of bodies) {
     lines.push('<div class="body-line">' + escapeHtml(body) + '</div>');
   }
   if (p.guides && p.guides.length) {
@@ -59,7 +64,11 @@ alertAPI.onPayload(p => {
   const snooze = $('#btn-snooze');
   snooze.disabled = !p.snoozeAllowed;
   snooze.title = p.snoozeAllowed ? '' : '同一周期内最多稍后 2 次';
-});
+}
+
+alertAPI.onPayload(renderPayload);
+// 主动拉取兜底：即使推送在监听注册前发出，也能拿到当前弹窗载荷
+alertAPI.getPayload().then(renderPayload).catch(() => {});
 
 function escapeHtml(s) {
   return String(s == null ? '' : s)

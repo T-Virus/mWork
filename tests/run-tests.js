@@ -489,5 +489,34 @@ test('配置校验：非法作息/身体/场景字段被拒绝，导入路径同
   assert.throws(() => storage.importConfig(JSON.stringify(badSchedule)));
 });
 
+test('下班倒计时：剩余秒数与进度基于实际工作段', () => {
+  const at10 = scheduler.dateAt('2026-12-08', 10 * 60);
+  const r = scheduler.offWorkProgress(cfg.schedule, '2026-12-08', 0, at10);
+  assert.strictEqual(r.endAt, scheduler.dateAt('2026-12-08', 18 * 60));
+  assert.strictEqual(r.remainSec, 8 * 3600);
+  assert.ok(r.progress > 0 && r.progress < 100);
+  assert.strictEqual(r.finished, false);
+  // 加班 2 小时：结束时刻顺延，进度回退
+  const ot = scheduler.offWorkProgress(cfg.schedule, '2026-12-08', 2, at10);
+  assert.strictEqual(ot.endAt, scheduler.dateAt('2026-12-08', 20 * 60));
+  assert.strictEqual(ot.remainSec, 10 * 3600);
+  assert.ok(ot.progress < r.progress);
+});
+
+test('下班倒计时：到点后归零且进度封顶 100%', () => {
+  const at19 = scheduler.dateAt('2026-12-08', 19 * 60);
+  const r = scheduler.offWorkProgress(cfg.schedule, '2026-12-08', 0, at19);
+  assert.strictEqual(r.remainSec, 0);
+  assert.strictEqual(r.progress, 100);
+  assert.strictEqual(r.finished, true);
+});
+
+test('下班倒计时：清晨上班前进度不为负', () => {
+  const at7 = scheduler.dateAt('2026-12-08', 7 * 60);
+  const r = scheduler.offWorkProgress(cfg.schedule, '2026-12-08', 0, at7);
+  assert.strictEqual(r.progress, 0);
+  assert.ok(r.remainSec > 0);
+});
+
 console.log('\n=== 结果：' + passed + ' 通过 / ' + failed + ' 失败 ===\n');
 process.exit(failed > 0 ? 1 : 0);

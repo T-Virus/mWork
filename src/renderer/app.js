@@ -43,12 +43,53 @@ function fmtMin(minutes) {
   return h + ' 小时 ' + (m % 60) + ' 分';
 }
 
+function fmtClock(ts) {
+  const d = new Date(ts);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+// 下班倒计时走独立轻量路径，每秒更新但不触发首页整块重绘
+function renderOffWork(off) {
+  const card = $('#offwork-card');
+  if (!card) return;
+  const remain = $('#offwork-remain');
+  const bar = $('#offwork-bar');
+  const sub = $('#offwork-sub');
+  if (!off) {
+    remain.textContent = '休息日';
+    remain.className = 'offwork-remain done';
+    bar.style.width = '0%';
+    sub.textContent = '休息日不排班，好好放松';
+    $('#offwork-start').textContent = '—';
+    $('#offwork-end').textContent = '—';
+    return;
+  }
+  if (off.finished) {
+    remain.textContent = off.overtime ? '加班已结束' : '已下班';
+    remain.className = 'offwork-remain done';
+    bar.style.width = '100%';
+    sub.textContent = off.overtime ? '辛苦了，记得早点休息' : '今天辛苦了，好好休息';
+  } else {
+    remain.textContent = fmtDuration(off.remainSec);
+    remain.className = 'offwork-remain' + (off.remainSec <= 300 ? ' urgent' : '');
+    bar.style.width = off.progress + '%';
+    sub.textContent = off.overtime ? '加班中 · 结束即可下班' : '坚持一下，快下班了';
+  }
+  if (off.endAt) {
+    const cfg = (state && state.config) || { schedule: {} };
+    const first = (cfg.schedule && cfg.schedule.am_start) || '09:00';
+    $('#offwork-start').textContent = '上班 ' + first;
+    $('#offwork-end').textContent = '下班 ' + fmtClock(off.endAt);
+  }
+}
+
 // ---------- 导航 ----------
 
 function navigate(page) {
   currentPage = page;
   $$('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + page));
+  if (page === 'home' && state) renderHome();
   if (page === 'stats') renderStats();
   if (page === 'settings') renderSettings();
   if (page === 'about') renderAbout();
@@ -170,6 +211,7 @@ function renderHome() {
     (s.overtimeActive ? ' · 加班中' : '');
 
   _renderCountdowns(s);
+  renderOffWork(state.offWork);
 
   const sig = [d.water_ml, d.water_target, d.sit_cnt, d.eye_cnt, d.max_sit_min,
     d.max_focus_min, d.skip_rate, JSON.stringify(state.preview),
@@ -515,8 +557,10 @@ api.onTick((data) => {
   state.snapshot = data.snapshot;
   state.stats = data.stats;
   state.preview = data.preview;
+  state.offWork = data.offWork;
   if (currentPage === 'home') {
     _renderCountdowns(data.snapshot);
+    renderOffWork(data.offWork);
     // 模式高亮单独轻量更新，避免触发整页重建
     $$('#mode-row .btn').forEach(b =>
       b.classList.toggle('active', b.dataset.mode === data.snapshot.mode));

@@ -221,6 +221,26 @@ function isWorkday(config, workday) {
   return days.includes(jsDay === 0 ? 7 : jsDay);
 }
 
+/**
+ * 下班倒计时：按当天实际工作段（含加班）计算剩余秒数与进度百分比。
+ * 返回 null 表示该日无可展示的排班（如配置异常）。
+ */
+function offWorkProgress(schedule, workday, overtimeHours, nowTs) {
+  const segs = buildSegments(schedule, workday, overtimeHours);
+  if (!segs.length) return null;
+  const start = segs[0].start;
+  const end = segs[segs.length - 1].end;
+  const total = end - start;
+  return {
+    endAt: end,
+    remainSec: Math.max(0, Math.ceil((end - nowTs) / 1000)),
+    progress: total > 0
+      ? Math.min(100, Math.max(0, Math.round((nowTs - start) / total * 100)))
+      : 0,
+    finished: nowTs >= end
+  };
+}
+
 /** 当前时刻之后剩余的补水网格次数（FR-07 分摊提示口径） */
 function remainingWaterCount(config, nowTs) {
   const segs = buildSegments(config.schedule, workdayOf(nowTs), 0);
@@ -248,5 +268,6 @@ module.exports = {
   previewNextHour,
   estimateTodayCount,
   isWorkday,
+  offWorkProgress,
   remainingWaterCount
 };

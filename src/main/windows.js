@@ -138,6 +138,7 @@ class WindowManager {
   showAlert(alert, payload) {
     this.closeAlert();
     this.currentAlert = alert;
+    this.pendingPayload = payload;
     const saved = this._savedAlertPosition();
     const display = screen.getPrimaryDisplay();
     const area = display.workArea;
@@ -156,7 +157,9 @@ class WindowManager {
       minimizable: false,
       maximizable: false,
       closable: false,
-      focusable: false,
+      // focusable:false 在部分 Windows 版本会让窗口内的按钮收不到鼠标点击，
+      // 用 showInactive() 避免抢焦点即可，保留可交互性。
+      focusable: true,
       alwaysOnTop: true,
       skipTaskbar: true,
       fullscreenable: false,
@@ -225,7 +228,11 @@ class WindowManager {
     }
     this.alertWindow = null;
     this.currentAlert = null;
+    this.pendingPayload = null;
   }
+
+  /** 供渲染层主动拉取，消除 ready-to-show 推送时序竞争 */
+  getPendingPayload() { return this.pendingPayload || null; }
 
   // ---------- 下班小结窗口 ----------
 
