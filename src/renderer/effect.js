@@ -568,136 +568,351 @@ function drawSit(t, p) {
   ctx.stroke();
 }
 
-// ---------- 场景 5：下班（太阳顺时针沉入地平线，月亮顺时针升起） ----------
+// ---------- 场景 5：下班（落日西沉 + 望月东升 + 楼宇逐盏亮灯） ----------
+const TAU = Math.PI * 2;
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+/** 椭圆柔光：把径向渐变压成椭圆，四周自然归零，不会出现矩形色块的边 */
+function ellipseGlow(x, y, rx, ry, color, alpha) {
+  if (alpha <= 0.003 || rx <= 0) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1, Math.max(0.05, ry / rx));
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+  g.addColorStop(0, rgba(color, alpha));
+  g.addColorStop(0.38, rgba(color, alpha * 0.52));
+  g.addColorStop(0.70, rgba(color, alpha * 0.17));
+  g.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, rx, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+
+/** 满月精灵：圆盘 + 固定月海暗斑 + 柔化边缘，只生成一次。
+ * 「望」是整面受光，没有亮面/尖角朝向问题；暗斑也不随升起旋转。 */
+let moonSprite = null;
+function moonDisc() {
+  if (moonSprite) return moonSprite;
+  const R = 120, size = Math.round(R * 2.2), mid = size / 2;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const c = cv.getContext('2d');
+  // 盘面：左上略亮，边缘收淡并归零，避免硬边像贴上去的贴纸
+  const g = c.createRadialGradient(mid - R * 0.26, mid - R * 0.30, R * 0.04, mid, mid, R);
+  g.addColorStop(0, '#ffffff');
+  g.addColorStop(0.42, '#f3f7ff');
+  g.addColorStop(0.78, '#dbe6fb');
+  g.addColorStop(0.93, '#bccbe8');
+  g.addColorStop(1, 'rgba(188,203,232,0)');
+  c.fillStyle = g;
+  c.beginPath(); c.arc(mid, mid, R, 0, TAU); c.fill();
+  // 月海：几块固定的低对比暗斑（雨海/静海/危海…），边缘用径向渐变淡出
+  c.save();
+  c.beginPath(); c.arc(mid, mid, R * 0.96, 0, TAU); c.clip();
+  const maria = [
+    [-0.30, -0.34, 0.34, 0.26, -0.4, 0.14],
+    [ 0.12, -0.48, 0.22, 0.18,  0.3, 0.10],
+    [ 0.36, -0.12, 0.25, 0.21, -0.2, 0.11],
+    [-0.20,  0.11, 0.30, 0.20,  0.5, 0.10],
+    [ 0.04,  0.38, 0.23, 0.15,  0.2, 0.08],
+    [-0.48,  0.02, 0.14, 0.18,  0.9, 0.09]
+  ];
+  for (const [dx, dy, rx, ry, rot, a] of maria) {
+    c.save();
+    c.translate(mid + dx * R, mid + dy * R);
+    c.rotate(rot);
+    c.scale(1, ry / rx);
+    const mg = c.createRadialGradient(0, 0, 0, 0, 0, rx * R);
+    mg.addColorStop(0, 'rgba(88,104,142,' + a + ')');
+    mg.addColorStop(0.58, 'rgba(88,104,142,' + (a * 0.5) + ')');
+    mg.addColorStop(1, 'rgba(88,104,142,0)');
+    c.fillStyle = mg;
+    c.beginPath(); c.arc(0, 0, rx * R, 0, TAU); c.fill();
+    c.restore();
+  }
+  c.restore();
+  moonSprite = cv;
+  return cv;
+}
+
 function drawEnd(t, p) {
   const { cx, cy, s } = stage();
-  const horizon = cy + s * 0.42;
-  const k = easeInOut(t);
+  const horizon = cy + s * 0.44;
+  const k = easeInOut(t);                 // 夜色进度
+  const WARM = p.a, DUSK = p.b, CREAM = p.c;
 
-  // 天空：晚霞随日落退去，夜色从上方压下来
-  const sky = ctx.createLinearGradient(0, horizon - s * 1.55, 0, horizon + s * 0.55);
-  sky.addColorStop(0, rgba(p.b, 0.06 + 0.10 * k));
-  sky.addColorStop(0.45, rgba(p.b, 0.08 + 0.05 * k));
-  sky.addColorStop(0.82, rgba(p.a, 0.20 * (1 - 0.55 * k)));
-  sky.addColorStop(1, rgba(p.a, 0));
+  // 落日：沿一条缓弧从左上滑向地平线；越接近地面，日轮被大气压得越扁
+  const sp = clamp01(t / 0.62);
+  const se = sp * sp * (3 - 2 * sp);
+  const sunR = s * 0.145;
+  const sunX = cx - s * 0.98 + s * 0.56 * se;
+  const sunY = horizon - s * 0.94 + (s * 0.94 + sunR * 1.15) * Math.pow(se, 1.30);
+  const sunk = clamp01(1 - (horizon - sunY) / (s * 0.55));
+  const squash = 1 - 0.32 * sunk;
+  const sunLife = 1 - clamp01((sunY - horizon + sunR * 0.30) / (sunR * 1.45));
+
+  // 天空：整屏竖向暮色，顶端淡出到 0；暖光与紫雾用椭圆柔光叠在天空上
+  const sky = ctx.createLinearGradient(0, 0, 0, horizon);
+  // 天顶偏靛蓝、贴地平线转暖褐：暮色的冷↔暖对比，全靠这条渐变
+  sky.addColorStop(0, 'rgba(14,16,44,.38)');
+  sky.addColorStop(0.34, 'rgba(28,25,60,.46)');
+  sky.addColorStop(0.70, 'rgba(74,44,66,.52)');
+  sky.addColorStop(1, 'rgba(122,66,54,.58)');
   ctx.fillStyle = sky;
-  ctx.fillRect(0, horizon - s * 1.55, W, s * 2.1);
+  ctx.fillRect(0, 0, W, horizon);
 
-  // 太阳：以地平线上一点为圆心，角度随时间递增（屏幕上即顺时针），
-  // 用线性时间轴推进，节奏均匀，不会开头一下冲到底。
-  const sunP = Math.min(1, t / 0.68);
-  const sunA = -0.62 * Math.PI + 0.74 * Math.PI * easeInOut(sunP);
-  const sunOrbit = s * 0.52;
-  const sunX = cx + sunOrbit * Math.cos(sunA);
-  const sunY = horizon + sunOrbit * Math.sin(sunA);
-  const sunR = s * 0.155;
-  const sunAlive = 1 - Math.min(1, Math.max(0, (t - 0.60) / 0.10));  // 沉没后光晕收掉
+  ellipseGlow(sunX, horizon - s * 0.04, s * 1.80, s * 0.82, WARM, 0.30 * (1 - 0.42 * k));
+  ellipseGlow(cx + s * 0.40, horizon - s * 0.76, s * 1.30, s * 0.74, DUSK, 0.12 + 0.10 * k);
 
-  // 月亮：接在太阳之后，从左侧地平线沿同一方向（顺时针）升到右上方
-  const mk = Math.max(0, Math.min(1, (t - 0.32) / 0.68));
-  const mEsc = easeInOut(mk);
-  const mA = -0.98 * Math.PI + 0.60 * Math.PI * mEsc;
-  const mOrbit = s * 0.46;
-  const moonX = cx + mOrbit * Math.cos(mA);
-  const moonY = horizon + mOrbit * Math.sin(mA);
-  const moonR = s * 0.105;
-  const moonOn = Math.min(1, mk * 1.8);
-
-  // 日月都只画在地平线以上：掉下去的下半截必须被地面挡住
+  // 日月只画在地平线以上：沉下去的部分必须被地面挡住
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, 0, W, horizon);
+  ctx.rect(0, 0, W, horizon + 1);
   ctx.clip();
 
-  if (sunAlive > 0.01) {
-    glow(sunX, sunY, s * 1.02, p.a, 0.26 * sunAlive);
-    const sunG = ctx.createRadialGradient(sunX, sunY - s * 0.04, s * 0.01, sunX, sunY, sunR);
-    sunG.addColorStop(0, '#fff5e6');
-    sunG.addColorStop(0.55, '#ffc48d');
-    sunG.addColorStop(1, rgba(p.a, 0.9));
-    ctx.fillStyle = sunG;
-    ctx.beginPath(); ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2); ctx.fill();
-  }
-
-  if (moonOn > 0.01) {
-    // 月亮用固定冷色，不跟随暖色晚霞调色板，避免读成第二个太阳
-    const MOON = '#d7e2ff';
-    glow(moonX, moonY, s * 0.52, MOON, 0.13 * moonOn);
-    const mg = ctx.createRadialGradient(
-      moonX - moonR * 0.3, moonY - moonR * 0.3, s * 0.004,
-      moonX, moonY, moonR
-    );
-    mg.addColorStop(0, '#fbfdff');
-    mg.addColorStop(0.62, '#e2e9fb');
-    mg.addColorStop(1, rgba(MOON, 0.88));
-    ctx.fillStyle = mg;
-    ctx.beginPath(); ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2); ctx.fill();
-    ring(moonX, moonY, moonR * 1.5, MOON, 0.16 * moonOn, 1.3);
-  }
-  ctx.restore();
-
-  // 落日余晖：贴地散开的一层暖晕，太阳沉下后仍留一点温度
-  if (k > 0.10) {
-    const warm = Math.min(1, (k - 0.10) * 2.2) * (1 - 0.72 * k);
+  if (sunLife > 0.01) {
+    ellipseGlow(sunX, sunY, sunR * 4.2, sunR * 3.0, WARM, 0.30 * sunLife);
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, horizon, W, H - horizon);
-    ctx.clip();
-    glow(cx, horizon, s * 0.98, p.a, 0.17 * warm);
+    ctx.translate(sunX, sunY);
+    ctx.scale(1, squash);
+    const dg = ctx.createRadialGradient(0, -sunR * 0.22, sunR * 0.04, 0, 0, sunR);
+    dg.addColorStop(0, '#fffaf1');
+    dg.addColorStop(0.38, '#ffd79f');
+    dg.addColorStop(0.82, rgba(WARM, 0.98));
+    dg.addColorStop(1, rgba(WARM, 0.66));
+    ctx.fillStyle = dg;
+    ctx.filter = 'blur(' + Math.max(1, s * 0.006).toFixed(1) + 'px)';  // 边缘留一点柔化，不然像贴纸
+    ctx.beginPath(); ctx.arc(0, 0, sunR, 0, TAU); ctx.fill();
+    ctx.filter = 'none';
     ctx.restore();
   }
 
-  // 星光：天越黑越密
-  for (let i = 0; i < 52; i++) {
-    const sx = cx + (rnd(i, 21) - 0.5) * s * 3.0;
-    const sy = horizon - s * 0.45 - rnd(i, 22) * s * 1.05;
-    const tw = 0.35 + 0.45 * Math.abs(Math.sin(t * 3 + i));
-    circle(sx, sy, 0.6 + rnd(i, 23) * 1.3, p.c, (0.12 + 0.40 * rnd(i, 24)) * tw * k);
+  // 月亮：望月——日轮没入地平线的那一刻，满月才从太阳的对侧（东）地平线升起。
+  // 天文：只有「望」（日月黄经相差约 180°）才会日落＝月出；蛾眉/残月与太阳角距很小，
+  // 只出现在太阳同侧的西边低空并很快跟着落下，不可能在东边升到高空。
+  const mp = clamp01((t - 0.56) / 0.44);
+  const me = 1 - Math.pow(1 - mp, 2.8);   // 起步稍快：日轮刚没，月上缘即从楼群后露出，不留空画面
+  const moonR = s * 0.098;
+  // 月出点选在右侧矮楼区（避开那栋最高塔），否则圆盘会被塔楼切成半个月亮
+  const moonX = cx + s * 0.88 + s * 0.06 * me;
+  // 从楼群后的东方低空升起：起点略高于地平线，避免圆盘被地平线或高塔切成半圆
+  const moonY = horizon - s * 0.06 - s * 1.18 * me;
+  const moonOn = clamp01(mp * 7);
+  // 低空大气：刚出地平线时因消光偏暖橙、被折射压得略扁；升高后转冷白、复原正圆。
+  // 过渡拉到接近天顶的高度才看得见「月出红、中天白」的真实变化
+  const moonLow = clamp01(1 - (horizon - moonY) / (s * 0.95));
+  const mSquash = 1 - 0.20 * moonLow;
+  if (moonOn > 0.01) {
+    // 双层柔光代替细圆环：硬边圆环像贴上去的 UI 装饰，柔光才像月晕
+    ellipseGlow(moonX, moonY, s * 0.70, s * 0.70, '#c9d8ff', (0.055 + 0.05 * (1 - moonLow)) * moonOn);
+    ellipseGlow(moonX, moonY, s * 0.42, s * 0.42, WARM, 0.05 * moonLow * moonOn);  // 低空暖晕
+    ellipseGlow(moonX, moonY, s * 0.28, s * 0.28, '#e6efff', 0.11 * moonOn);
+    const dm = moonR * 2.2;                 // 精灵含柔边，绘制尺寸略大于月半径
+    ctx.save();
+    ctx.translate(moonX, moonY);
+    ctx.scale(1, mSquash);
+    ctx.globalAlpha = moonOn;
+    ctx.drawImage(moonDisc(), -dm / 2, -dm / 2, dm, dm);
+    if (moonLow > 0.01) {
+      const wg = ctx.createRadialGradient(-moonR * 0.18, -moonR * 0.18, moonR * 0.08, 0, 0, moonR * 1.06);
+      wg.addColorStop(0, 'rgba(255,196,132,' + (0.50 * moonLow).toFixed(3) + ')');
+      wg.addColorStop(0.60, 'rgba(255,152,88,' + (0.34 * moonLow).toFixed(3) + ')');
+      wg.addColorStop(1, 'rgba(255,140,80,0)');
+      ctx.fillStyle = wg;
+      ctx.beginPath(); ctx.arc(0, 0, moonR * 1.06, 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
   }
+  ctx.restore();
 
-  // 城市剪影：先落一层近乎不透明的深色楼体，日月经过时会被真正挡住，
-  // 再叠一层主题色薄纱保留“剪影”的空气感——单层半透明会让太阳透过楼身发亮，
-  // 看起来像两个图层叠在一起。
-  const bars = [];
-  let x = cx - s * 1.35;
-  let i = 0;
-  while (x < cx + s * 1.35) {
-    const bw = s * (0.10 + rnd(i, 25) * 0.13);
-    const bh = s * (0.10 + rnd(i, 26) * 0.30);
-    bars.push({ x, bw, bh, i, dist: Math.abs(x + bw / 2 - cx) / (s * 1.35) });
-    x += bw; i++;
-  }
-  const barW = s * 0.012;
-  for (const b of bars) {
-    ctx.fillStyle = 'rgba(15,10,22,.94)';
-    ctx.fillRect(b.x, horizon - b.bh, b.bw - barW, b.bh);
-  }
-  for (const b of bars) {
-    ctx.fillStyle = rgba(p.b, 0.12 + 0.28 * Math.pow(Math.max(0, 1 - b.dist), 1.25));
-    ctx.fillRect(b.x, horizon - b.bh, b.bw - barW, b.bh);
-  }
-  for (const b of bars) {
-    for (let w = 0; w < 3; w++) {
-      if (rnd(b.i * 7 + w, 27) > 0.55) {
-        ctx.fillStyle = rgba(p.c, (0.18 + 0.16 * k) * (1 - b.dist * 0.5));
-        ctx.fillRect(b.x + b.bw * 0.22, horizon - b.bh + s * 0.05 + w * s * 0.055, s * 0.016, s * 0.016);
+  // 星光：天越黑越亮，最亮的几颗带十字光芒
+  const starA = clamp01((k - 0.12) / 0.50);
+  if (starA > 0.01) {
+    for (let i = 0; i < 44; i++) {
+      const sx = cx + (rnd(i, 21) - 0.5) * s * 3.3;
+      const sy = horizon - s * 0.62 - rnd(i, 22) * s * 1.25;
+      const tw = 0.5 + 0.5 * Math.sin(t * 2.4 + i * 1.7);
+      const a = (0.14 + 0.46 * rnd(i, 23)) * tw * starA;
+      circle(sx, sy, 0.7 + rnd(i, 24) * 1.1, '#eaf1ff', a);
+      if (rnd(i, 25) > 0.80) {
+        const L = s * 0.018 * (0.55 + 0.45 * tw);
+        ctx.strokeStyle = rgba('#eaf1ff', a * 0.5);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(sx - L, sy); ctx.lineTo(sx + L, sy);
+        ctx.moveTo(sx, sy - L); ctx.lineTo(sx, sy + L);
+        ctx.stroke();
       }
     }
   }
 
-  // 地平线光带与流动光点
-  const half = W * 0.62;
-  const g = ctx.createLinearGradient(cx - half, 0, cx + half, 0);
-  g.addColorStop(0, rgba(p.a, 0));
-  g.addColorStop(0.5, rgba(p.c, 0.18));
-  g.addColorStop(1, rgba(p.a, 0));
-  ctx.fillStyle = g;
-  ctx.fillRect(cx - half, horizon, half * 2, 1.4);
-  for (let j = 0; j < 18; j++) {
-    const u = (t * 0.55 + rnd(j, 28)) % 1;
-    const gx = cx - s * 1.2 + u * s * 2.4;
-    const fade = Math.sin(Math.PI * u);
-    circle(gx, horizon + 1, 1 + rnd(j, 29) * 1.4, p.c, 0.30 * fade);
+  // 归巢的鸟：三只小剪影自右向左掠过，翅膀轻微摆动
+  for (let i = 0; i < 3; i++) {
+    const u = clamp01((t - 0.10 - i * 0.05) / 0.84);
+    if (u <= 0 || u >= 1) continue;
+    const bx = cx + s * (0.98 - 1.50 * u) + (i - 1) * s * 0.10;
+    const by = horizon - s * (0.96 + i * 0.10) - Math.sin(u * Math.PI) * s * 0.05;
+    const flap = Math.sin(t * 9 + i * 2) * 0.5 + 0.5;
+    const bw2 = s * 0.026, bh2 = s * 0.019 * (0.30 + 0.70 * flap);
+    const a = 0.45 * Math.sin(Math.PI * u);
+    ctx.strokeStyle = 'rgba(18,12,26,' + a.toFixed(3) + ')';
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(bx - bw2, by - bh2 * 0.2);
+    ctx.quadraticCurveTo(bx - bw2 * 0.45, by - bh2, bx, by);
+    ctx.quadraticCurveTo(bx + bw2 * 0.45, by - bh2, bx + bw2, by - bh2 * 0.2);
+    ctx.stroke();
+  }
+
+  // 地面：楼脚往下渐隐，让剪影有落地感，而不是一条横杠
+  // 地面只留楼脚下一圈街影：铺满整个下半屏会变成一大片灰，脏且抢戏
+  const gd = ctx.createLinearGradient(0, horizon, 0, horizon + s * 0.62);
+  gd.addColorStop(0, 'rgba(9,7,16,.66)');
+  gd.addColorStop(0.45, 'rgba(8,6,14,.26)');
+  gd.addColorStop(1, 'rgba(7,5,13,0)');
+  ctx.fillStyle = gd;
+  ctx.fillRect(0, horizon, W, s * 0.62);
+
+  // 落日在地面上的一层反光：湿路面一样的一道暖晕，让地面不是一块空白
+  ellipseGlow(sunX, horizon + s * 0.06, s * 0.46, s * 0.34, WARM, 0.16 * (1 - 0.55 * k));
+
+  // 地平线暖带：只在楼群缝隙里露出来
+  const lg = ctx.createLinearGradient(0, 0, W, 0);
+  lg.addColorStop(0, rgba(WARM, 0));
+  lg.addColorStop(0.5, rgba(CREAM, 0.20));
+  lg.addColorStop(1, rgba(WARM, 0));
+  ctx.fillStyle = lg;
+  ctx.fillRect(0, horizon - 1, W, 2);
+
+  // 城市天际线：两层——远层淡而矮做纵深，近层压暗成剪影
+  const gapX = cx - s * 0.66;                          // 落日沉下去的那道低谷
+  const skyline = (hMin, hMax, seed, belly, detail) => {
+    const out = [];
+    let x = -W * 0.02, i = 0;
+    while (x < W * 1.02) {
+      const r0 = rnd(i, seed), r1 = rnd(i, seed + 1);
+      const r2 = rnd(i, seed + 3), r3 = rnd(i, seed + 5);
+      let bw = s * (0.032 + Math.pow(r0, 1.8) * 0.155);
+      const d = Math.min(1, Math.abs(x + bw / 2 - cx) / (W * 0.55));
+      let env = 0.15 + 0.85 * (1 - d * d) * belly;
+      const q = Math.abs(x + bw / 2 - gapX) / (s * 0.46);
+      if (q < 1) env *= 1 - (detail ? 0.76 : 0.52) * (0.5 + 0.5 * Math.cos(Math.PI * q));
+      // 高度成片起伏：同一片区的楼差不多高，整条线才有城市的呼吸感
+      const district = 0.74 + 0.46 * (0.5 + 0.5 * Math.sin(i * 0.41 + seed * 2.7));
+      let bh = s * (hMin + Math.pow(r1, 0.85) * (hMax - hMin)) * env * district;
+      if (r2 > 0.88) bh *= 1.55;                        // 偶尔一栋拔高的塔楼
+      if (r2 < 0.10) { bw *= 1.85; bh *= 0.52; }        // 偶尔一栋横过来的低楼
+      const b = { x, bw, bh, i, d, neck: 0, spire: 0, ins: 0 };
+      if (detail) {
+        if (r3 > 0.70) {
+          b.neck = s * (0.045 + r0 * 0.075);            // 屋顶再收一层
+          b.ins = bw * (0.18 + r0 * 0.12);              // 收进的比例（与轮廓共用）
+        }
+        if (r3 < 0.17) b.spire = s * (0.05 + r1 * 0.09); // 天线
+      }
+      out.push(b);
+      x += bw + s * (0.002 + rnd(i, seed + 2) * 0.009);
+      i++;
+    }
+    return out;
+  };
+  const far = skyline(0.10, 0.32, 3.1, 0.55, false);
+  const near = skyline(0.13, 0.56, 8.7, 1.0, true);
+
+  // 天际线用一条连续多边形画：楼与楼之间不留缝，
+  // 否则缝里会漏出地面的亮色，整排楼看起来像条形码。
+  const skylinePath = list => {
+    ctx.beginPath();
+    ctx.moveTo(list[0].x, horizon);
+    for (const b of list) {
+      const top = horizon - b.bh;
+      ctx.lineTo(b.x, top);
+      if (b.neck) {
+        const ins = b.ins;
+        ctx.lineTo(b.x + ins, top);
+        ctx.lineTo(b.x + ins, top - b.neck);
+        ctx.lineTo(b.x + b.bw - ins, top - b.neck);
+        ctx.lineTo(b.x + b.bw - ins, top);
+      }
+      ctx.lineTo(b.x + b.bw, top);
+    }
+    const last = list[list.length - 1];
+    ctx.lineTo(last.x + last.bw, horizon);
+    ctx.closePath();
+  };
+
+  skylinePath(far);
+  ctx.fillStyle = 'rgba(38,28,58,.46)';
+  ctx.fill();
+
+  skylinePath(near);
+  const cg = ctx.createLinearGradient(0, horizon - s * 0.62, 0, horizon);
+  cg.addColorStop(0, 'rgba(9,7,17,.95)');
+  cg.addColorStop(1, 'rgba(17,13,30,.96)');
+  ctx.fillStyle = cg;
+  ctx.fill();
+
+  // 天线与尖顶
+  for (const b of near) {
+    if (!b.spire) continue;
+    const sw2 = Math.max(1, s * 0.0038);
+    ctx.fillStyle = 'rgba(9,7,17,.95)';
+    ctx.fillRect(b.x + b.bw / 2 - sw2 / 2, horizon - b.bh - b.neck - b.spire, sw2, b.spire + 1);
+  }
+
+  // 地面倒影：楼的镜像淡影，让地面不是一块空白
+  for (const b of near) {
+    const rh2 = b.bh * 0.26;
+    const rg = ctx.createLinearGradient(0, horizon, 0, horizon + rh2);
+    rg.addColorStop(0, 'rgba(10,8,20,.20)');
+    rg.addColorStop(0.55, 'rgba(10,8,20,.07)');
+    rg.addColorStop(1, 'rgba(10,8,20,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(b.x, horizon, b.bw, rh2);
+  }
+
+  // 楼顶受光边：一条极细的暖线，让剪影轮廓从背景里立起来
+  for (const b of near) {
+    const ra = 0.13 + 0.24 * (1 - b.d);
+    ctx.fillStyle = rgba(CREAM, ra);
+    const topY = horizon - b.bh - b.neck;
+    if (b.neck) {
+      ctx.fillRect(b.x + b.ins, topY, b.bw - b.ins * 2, Math.max(1, s * 0.003));
+    } else {
+      ctx.fillRect(b.x, topY, b.bw, Math.max(1, s * 0.003));
+    }
+  }
+
+  // 楼里的灯：随夜色加深逐盏亮起
+  const litK = clamp01((k - 0.04) / 0.58);
+  const wwPx = Math.max(1.2, s * 0.016), whPx = Math.max(1.6, s * 0.023);
+  const gxPx = s * 0.040, gyPx = s * 0.056;
+  for (const b of near) {
+    if (b.bh < s * 0.09 || b.bw < s * 0.055) continue;
+    const cols = Math.max(1, Math.floor((b.bw - s * 0.014) / gxPx));
+    const rows = Math.max(1, Math.floor((b.bh - s * 0.046) / gyPx));
+    const left = b.x + (b.bw - (cols - 1) * gxPx - wwPx) / 2;
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        if (rnd(b.i * 29 + c * 7 + r * 3, 37) > litK * 1.1) continue;
+        const a = (0.30 + 0.52 * rnd(b.i * 31 + c * 5 + r * 11, 39)) * (1 - b.d * 0.35);
+        ctx.fillStyle = rgba(CREAM, a);
+        ctx.fillRect(left + c * gxPx, horizon - b.bh + s * 0.028 + r * gyPx, wwPx, whPx);
+      }
+    }
+  }
+
+  // 城市上空的暖雾：灯光的散射，把楼群与天空连成一片
+  ellipseGlow(cx, horizon - s * 0.05, s * 1.85, s * 0.58, WARM, 0.055 * (0.35 + k));
+
+  // 升起的细小暖光：街灯与窗光散到空气里
+  for (let i = 0; i < 10; i++) {
+    const u = (t * 0.55 + rnd(i, 41)) % 1;
+    const ex = cx + (rnd(i, 42) - 0.5) * s * 1.9;
+    const ey = horizon - s * 0.10 - u * s * 0.55;
+    circle(ex, ey, 0.8 + rnd(i, 43) * 1.1, CREAM, 0.35 * Math.sin(Math.PI * u) * (0.4 + k * 0.6));
   }
 }
 
