@@ -2,7 +2,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { BrowserWindow, screen, ipcMain } = require('electron');
+const { BrowserWindow, screen, ipcMain, globalShortcut } = require('electron');
 const { ALERT_SIZE, CONFIRM_SIZE, MAIN_SIZE } = require('./constants');
 const storage = require('./storage');
 
@@ -28,6 +28,10 @@ class WindowManager {
     this.effectBoundsTimer = null;
     this.effectCloseCb = null;
     this.pendingEffectPayload = null;
+    // 全局 ESC 兜底：窗口抢不到键盘焦点时（托盘菜单、前台锁定），
+    // 系统级快捷键仍能把这次动画关掉。
+    this.effectEscBound = false;
+    this.effectEscId = null;
     // 自绘确认框状态
     this.confirmWindow = null;
     this.pendingConfirm = null;
@@ -263,6 +267,7 @@ class WindowManager {
     if (this.effectWindow) this.closeEffect('auto', this.pendingEffectPayload && this.pendingEffectPayload.id);
     this.pendingEffectPayload = payload;
     this.effectCloseCb = typeof onClose === 'function' ? onClose : null;
+    this._bindEffectEsc(payload && payload.id);
     const b = screen.getPrimaryDisplay().bounds;
     const win = new BrowserWindow({
       x: b.x, y: b.y, width: b.width, height: b.height,
@@ -297,10 +302,16 @@ class WindowManager {
       win.webContents.send('effect-payload', payload);
       // Windows 上透明无边框窗口首次显示会被 DWM 钳到工作区（1920×1032 而非 1080），
       // 需要稍后二次校正才能真正铺满整屏，否则底部任务栏区域没有动画。
+      // 同时补一次键盘焦点：首次 show() 可能只给 Z 序不给输入焦点，
+      // 导致渲染层收不到 ESC/空格/回车（全局 ESC 兜底仍可关闭）。
       this.effectBoundsTimer = setTimeout(() => {
         this.effectBoundsTimer = null;
         if (!win.isDestroyed() && win.isVisible()) {
           try { win.setBounds(b); win.moveTop(); } catch (e) { /* ignore */ }
+          try {
+            if (!win.isFocused()) win.focus();
+            win.webContents.focus();
+          } catch (e) { /* ignore */ }
         }
       }, 180);
     });
@@ -311,8 +322,37 @@ class WindowManager {
     return win;
   }
 
+  /**
+   * 全局 ESC 兜底：不依赖窗口是否拿到键盘焦点（托盘菜单、前台锁定都可能抢走焦点）。
+   * 只在特效窗存活期间占用 Escape，关闭时立刻注销，避免长期劫持系统按键。
+   */
+  _bindEffectEsc(id) {
+    this._unbindEffectEsc();
+    this.effectEscId = id || null;
+    try {
+      if (globalShortcut.isRegistered('Escape')) globalShortcut.unregister('Escape');
+      this.effectEscBound = globalShortcut.register('Escape', () => {
+        if (this.effectWindow) this.closeEffect('skip', this.effectEscId);
+      });
+    } catch (e) {
+      this.effectEscBound = false;
+    }
+    if (!this.effectEscBound) {
+      try { storage.log('warn', 'effect.esc.unavailable', {}); } catch (e) { /* ignore */ }
+    }
+  }
+
+  _unbindEffectEsc() {
+    if (this.effectEscBound) {
+      try { globalShortcut.unregister('Escape'); } catch (e) { /* ignore */ }
+    }
+    this.effectEscBound = false;
+    this.effectEscId = null;
+  }
+
   /** action: 'complete' 表示用户按空格完成打卡；其余为 skip/auto */
   closeEffect(action, id, silent) {
+    this._unbindEffectEsc();
     if (this.effectTimer) { clearTimeout(this.effectTimer); this.effectTimer = null; }
     if (this.effectBoundsTimer) { clearTimeout(this.effectBoundsTimer); this.effectBoundsTimer = null; }
     const cb = this.effectCloseCb;

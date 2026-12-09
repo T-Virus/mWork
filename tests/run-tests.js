@@ -769,6 +769,7 @@ test('全屏动画关闭只检测键盘，不注册任何鼠标监听', () => {
   const root = path.join(__dirname, '..');
   const fx = fs.readFileSync(path.join(root, 'src/renderer/effect.js'), 'utf8');
   const html = fs.readFileSync(path.join(root, 'src/renderer/effect.html'), 'utf8');
+  const win = fs.readFileSync(path.join(root, 'src/main/windows.js'), 'utf8');
   const mouseListener = /addEventListener\(\s*['"](?:click|dblclick|mousedown|mouseup|mousemove|mouseover|mouseout|mouseenter|mouseleave|pointerdown|pointerup|pointermove|wheel|contextmenu)['"]|\.on(?:click|mousedown|mouseup|mousemove|wheel)\s*=/;
   assert.ok(!mouseListener.test(fx),
     'effect.js 不得注册鼠标/指针监听，否则点击、移动、滚轮会误关动画');
@@ -777,6 +778,14 @@ test('全屏动画关闭只检测键盘，不注册任何鼠标监听', () => {
     '关闭通道必须只由 keydown 驱动，且保留 ESC 跳过 / 空格回车完成打卡');
   assert.ok(!/点击/.test(html) && /ESC/.test(html) && /空格/.test(html),
     '界面提示需改为纯键盘说明，不得再提示点击任意处');
+  // 窗口抢不到键盘焦点时（托盘菜单、Windows 前台锁定），keydown 永远收不到，
+  // 必须有与焦点无关的全局 ESC 兜底，否则动画只能等自动结束。
+  assert.ok(/globalShortcut\.register\('Escape'/.test(win) &&
+    /_bindEffectEsc\(payload && payload\.id\)/.test(win) &&
+    /closeEffect\(action, id, silent\) \{\s*this\._unbindEffectEsc\(\);/.test(win),
+    '特效期间需注册全局 ESC，且关闭时必须立即注销，避免长期劫持系统按键');
+  assert.ok(/effectBoundsTimer[\s\S]{0,600}webContents\.focus\(\)/.test(win),
+    'bounds 二次校正后需把键盘焦点交给 webContents，保证空格/回车能进渲染层');
 });
 
 // ---------- 倒计时归零全屏动画（本轮修复守卫） ----------
