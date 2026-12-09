@@ -763,5 +763,81 @@ test('全屏动画特效：五时机覆盖、替代小弹窗、关闭通道安�
     '退出确认框需临时隐藏全屏特效，避免按钮看得见点不动');
 });
 
+// 全屏动画关闭输入：只检测键盘，不检测鼠标
+test('全屏动画关闭只检测键盘，不注册任何鼠标监听', () => {
+  const fs = require('fs');
+  const root = path.join(__dirname, '..');
+  const fx = fs.readFileSync(path.join(root, 'src/renderer/effect.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'src/renderer/effect.html'), 'utf8');
+  const mouseListener = /addEventListener\(\s*['"](?:click|dblclick|mousedown|mouseup|mousemove|mouseover|mouseout|mouseenter|mouseleave|pointerdown|pointerup|pointermove|wheel|contextmenu)['"]|\.on(?:click|mousedown|mouseup|mousemove|wheel)\s*=/;
+  assert.ok(!mouseListener.test(fx),
+    'effect.js 不得注册鼠标/指针监听，否则点击、移动、滚轮会误关动画');
+  assert.ok(/addEventListener\('keydown'/.test(fx) && /Escape/.test(fx) &&
+    /e\.key === ' ' \|\| e\.key === 'Enter'/.test(fx) && /finish\('complete'\)/.test(fx),
+    '关闭通道必须只由 keydown 驱动，且保留 ESC 跳过 / 空格回车完成打卡');
+  assert.ok(!/点击/.test(html) && /ESC/.test(html) && /空格/.test(html),
+    '界面提示需改为纯键盘说明，不得再提示点击任意处');
+});
+
+// ---------- 倒计时归零全屏动画（本轮修复守卫） ----------
+
+test('全屏检测：最大化窗口不再被误判为全屏', () => {
+  const { isFullscreenRect } = require('../src/main/system');
+  const displays = [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }];
+  assert.strictEqual(isFullscreenRect({ l: 0, t: 0, r: 1920, b: 1080 }, displays), true);
+  // Windows 最大化窗口 RECT 外扩约 8px，旧判据 w>=width-2 && h>=height-2 会误判成全屏，
+  // 导致每次倒计时归零的提醒都被静默抑制。
+  assert.strictEqual(isFullscreenRect({ l: -8, t: -8, r: 1928, b: 1088 }, displays), false);
+  assert.strictEqual(isFullscreenRect({ l: 100, t: 100, r: 1200, b: 800 }, displays), false);
+  assert.strictEqual(isFullscreenRect({ l: NaN, t: 0, r: 1920, b: 1080 }, displays), false);
+  const second = [{ bounds: { x: 1920, y: 0, width: 1080, height: 1920 } }];
+  assert.strictEqual(isFullscreenRect({ l: 1920, t: 0, r: 3000, b: 1920 }, second), true);
+});
+
+test('冻结期归零：空闲不再抑制特效、主动免打扰仍抑制、到点有回调', () => {
+  const fs = require('fs');
+  const root = path.join(__dirname, '..');
+  const idx = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
+  const eng = fs.readFileSync(path.join(root, 'src/main/timerEngine.js'), 'utf8');
+  const sup = idx.slice(idx.indexOf('function isEffectSuppressed'),
+    idx.indexOf('function claimCountdownEffect'));
+  assert.ok(!/hasFreeze\('idle'\)/.test(sup), '空闲冻结不得再抑制全屏动画');
+  assert.ok(/hasFreeze\('mute'\)/.test(sup), '静音属于主动免打扰，必须抑制');
+  assert.ok(/onFrozenDue/.test(eng) && /onFrozenDue/.test(idx), '冻结期到点需有归零回调接线');
+  assert.ok(/claimCountdownEffect/.test(idx), '下班与冻结归零特效需去重，避免互相顶掉');
+
+  const realNow = Date.now;
+  const ts = (h, m) => new Date(2026, 11, 9, h, m, 0, 0).getTime();
+  let simNow = ts(8, 0);
+  Date.now = () => simNow;
+  try {
+    const c = JSON.parse(JSON.stringify(cfg));
+    c.schedule = { am_start: '08:30', am_end: '11:20', pm_start: '14:00', pm_end: '17:40' };
+    c.presentation.auto_close_sec = 0;
+    const due = [];
+    const msgs = [];
+    let e;
+    e = new TimerEngine({
+      config: c,
+      onAlert: () => {}, onStateChange: () => {}, onEvent: () => {},
+      onMessage: m => msgs.push({ ts: e.now, m }),
+      onFrozenDue: (types, now) => due.push({ ts: now, types: types.slice() }),
+      onLog: () => {}
+    });
+    e.now = ts(8, 0);
+    e.rebuild();
+    e.enterIdle(ts(8, 47)); // 用户盯着倒计时等待时静止超过空闲阈值
+    for (let t = ts(8, 48); t <= ts(8, 52); t += 1000) { simNow = t; e.tick(t); }
+    assert.ok(due.some(d => Math.abs(d.ts - ts(8, 50)) <= 1000 && d.types.indexOf('eye') >= 0),
+      '空闲冻结下 08:50 护眼归零必须触发 onFrozenDue');
+    assert.strictEqual(due.filter(d => Math.abs(d.ts - ts(8, 50)) <= 1000).length, 1,
+      '同一网格点只触发一次，不得每秒重复');
+    assert.ok(msgs.length > 0, '冻结期到点仍需留气泡/toast 提示');
+    assert.ok(!e.activeAlert, '冻结期不得产生 activeAlert');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 console.log('\n=== 结果：' + passed + ' 通过 / ' + failed + ' 失败 ===\n');
 process.exit(failed > 0 ? 1 : 0);

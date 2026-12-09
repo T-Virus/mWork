@@ -150,10 +150,26 @@ const EFFECT_ANIM = Object.freeze({
   sit: 'sit', end: 'end', overtimeEnd: 'end'
 });
 
-/** 免打扰/全屏抑制：不弹全屏特效，仅保留气泡 + 主窗口 toast */
+/**
+ * 全屏特效抑制条件：只认「用户主动设置的免打扰」。
+ *
+ * 不包含 idle：空闲检测只是「系统判断人暂时没操作」，用户盯着倒计时等待时
+ * 静止超过阈值（默认 3 分钟）是常态，若因此把归零动画一起吃掉，表现就是
+ * 「倒计时结束没有触发全屏动画」。全屏动画 6 秒自动结束、主进程另有硬兜底，
+ * 空闲时播一次不会打扰，也不会长期遮挡。
+ */
 function isEffectSuppressed() {
   return !engine || engine.mode === 'meeting' || engine.mode === 'focus' ||
-    engine.mode === 'rest' || engine.hasFreeze('idle');
+    engine.mode === 'rest' || engine.hasFreeze('mute') || engine.hasFreeze('manual');
+}
+
+// 同一秒可能同时命中「下班归零」与「冻结期网格点归零」，两个特效会互相顶掉，
+// 导致 end 动画被替换成护眼/补水动画。这里做 3 秒内的单一归零特效去重。
+let lastCountdownEffectTs = 0;
+function claimCountdownEffect(now) {
+  if (now - lastCountdownEffectTs < 3000) return false;
+  lastCountdownEffectTs = now;
+  return true;
 }
 
 /** 构造全屏特效载荷：scenes 为动画序列，texts 按动画 key 提供静态文案（非字幕弹幕） */
@@ -214,6 +230,8 @@ function notifyCountdownZero(kind, opts) {
 
   if (opts && opts.summaryAfter) scheduleSummaryAfterNotice(opts.isOvertimeEnd);
   if (suppressed) { noticeClosed(); return; }
+  // 与冻结期网格点归零共用同一去重窗口，避免两个特效互相顶掉（下班动画优先）
+  if (!claimCountdownEffect(Date.now())) return;
 
   const id = 'effect-' + kind + '-' + Date.now();
   const payload = buildEffectPayload([kind === 'overtimeEnd' ? 'overtimeEnd' : 'end'], { id });
@@ -851,6 +869,12 @@ function newEngine() {
       });
     },
     onStateChange: (state) => { storage.log('info', 'engine.state', { state }); },
+    onFrozenDue: (types, now) => {
+      // 空闲/午休这类系统冻结不属于用户主动免打扰：倒计时归零仍要播全屏动画。
+      // 纯展示不 resolve 引擎——冻结期网格点由 leaveIdle / 下午重锚统一校正。
+      if (isEffectSuppressed() || !claimCountdownEffect(now)) return;
+      showEffectForScene(types, 'effect-frozen-' + now);
+    },
     onEvent: (event) => storage.appendEvent(event),
     onMessage: showToast,
     onLog: (level, code, meta) => storage.log(level, code, meta)

@@ -25,6 +25,7 @@ class WindowManager {
     // 全屏动画特效窗口状态
     this.effectWindow = null;
     this.effectTimer = null;
+    this.effectBoundsTimer = null;
     this.effectCloseCb = null;
     this.pendingEffectPayload = null;
     // 自绘确认框状态
@@ -287,12 +288,21 @@ class WindowManager {
       // 只用 bounds 铺满整块屏幕，不切原生全屏：
       // 透明窗口一旦进入全屏，Windows 会退回不透明合成，桌面立刻看不见了，
       // 表现就是“动画自己给自己铺了一层纯色背景”。
-      // ESC/点击/自动结束仍由渲染层与主进程兜底负责。
+      // 键盘关闭（渲染层只监听 keydown）与自动结束（主进程硬兜底）负责收口，
+      // 窗口不注册任何鼠标监听，鼠标操作不会提前结束动画。
       try { win.setBounds(b); } catch (e) { /* ignore */ }
       win.show();
       win.focus();
       win.moveTop();
       win.webContents.send('effect-payload', payload);
+      // Windows 上透明无边框窗口首次显示会被 DWM 钳到工作区（1920×1032 而非 1080），
+      // 需要稍后二次校正才能真正铺满整屏，否则底部任务栏区域没有动画。
+      this.effectBoundsTimer = setTimeout(() => {
+        this.effectBoundsTimer = null;
+        if (!win.isDestroyed() && win.isVisible()) {
+          try { win.setBounds(b); win.moveTop(); } catch (e) { /* ignore */ }
+        }
+      }, 180);
     });
     win.on('closed', () => { if (this.effectWindow === win) this.effectWindow = null; });
     this.effectWindow = win;
@@ -304,6 +314,7 @@ class WindowManager {
   /** action: 'complete' 表示用户按空格完成打卡；其余为 skip/auto */
   closeEffect(action, id, silent) {
     if (this.effectTimer) { clearTimeout(this.effectTimer); this.effectTimer = null; }
+    if (this.effectBoundsTimer) { clearTimeout(this.effectBoundsTimer); this.effectBoundsTimer = null; }
     const cb = this.effectCloseCb;
     this.effectCloseCb = null;
     const win = this.effectWindow;

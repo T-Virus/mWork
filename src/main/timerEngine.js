@@ -23,6 +23,8 @@ class TimerEngine {
     this.onStateChange = opts.onStateChange || (() => {});
     this.onEvent = opts.onEvent || (() => {});
     this.onMessage = opts.onMessage || (() => {});
+    // 冻结期间约定网格点到点（不 fire onAlert）：交给主进程决定是否播归零动画
+    this.onFrozenDue = opts.onFrozenDue || (() => {});
     this.onLog = opts.onLog || (() => {});
 
     this.now = Date.now();
@@ -337,21 +339,46 @@ class TimerEngine {
       // 冻结期间：专注模式静默记录到点次数；静音/会议这类"人在 but 暂不打扰"
       // 的临时冻结按续跑逐点推进，避免解冻后一堆过期网格点合并成三合一集中补弹。
       // 空闲(idle)/午休(lunch)有专门的 leaveIdle / 重锚逻辑，必须排除以免二次推进。
+      //
+      // 但「排除推进」不等于「完全静默」：用户盯着首页倒计时等待时长时间不操作，
+      // 极容易触发空闲冻结，此时引擎不会 fire onAlert，旧实现会让归零彻底无声。
+      // 因此对不推进的冻结也按网格点去重发一次提示，并通过 onFrozenDue 交给
+      // 主进程播归零动画；只有用户主动设置的免打扰才在那一层继续抑制。
       const transientFreeze = this.freezeReasons.has('mute') || this.freezeReasons.has('meeting');
-      if (!this.activeAlert && (this.mode === 'focus' || transientFreeze)) {
-        let suppressedDue = false;
+      const advancePoints = this.mode === 'focus' || transientFreeze;
+      const isFrozen = this.state === TIMER_STATES.FROZEN;
+      if (!this.activeAlert) {
+        // 按网格时间戳合并：同一分钟的多类型只留一次提示、只播一次动画
+        const newPoints = new Map();
         for (const type of TYPES) {
           const t = this.timers[type];
-          if (t.enabled && t.nextTime !== null && t.nextTime <= now) {
-            if (this.mode === 'focus') this.silentCount++;
-            this._advance(t, 'skip', now, true);
-            suppressedDue = true;
+          if (!t.enabled) continue;
+          if (advancePoints) {
+            if (t.nextTime !== null && t.nextTime <= now) {
+              if (this.mode === 'focus') this.silentCount++;
+              this._advance(t, 'skip', now, true);
+              if (!newPoints.has(now)) newPoints.set(now, []);
+              newPoints.get(now).push(type);
+            }
+          } else if (isFrozen) {
+            // 系统冻结不推进计时，但要按网格点逐个留提示：
+            // 若只认 nextTime，长时间空闲时每种类型只会提示第一个点，后续全部静默。
+            const notified = t._frozenDueNotified || (t._frozenDueNotified = new Set());
+            for (const g of t.grid) {
+              if (g > now) break;
+              if (notified.has(g)) continue;
+              notified.add(g);
+              if (!newPoints.has(g)) newPoints.set(g, []);
+              newPoints.get(g).push(type);
+            }
           }
         }
-        // 免打扰期间约定网格点照样归零：不弹窗，但必须留一次可感知提示，
-        // 否则会议/专注/静音下「所有倒计时都需要提示」会完全静默。
-        // 复用 onMessage 通道（托盘气泡 + 主窗口 toast），不写健康事件、不推进统计。
-        if (suppressedDue) this.onMessage('提醒已到点（免打扰中，未弹窗）');
+        // 免打扰期间约定网格点照样归零：不写健康事件、不推进统计，
+        // 但每个点都留一次可感知提示（托盘气泡 + 主窗口 toast）+ 归零动画通道。
+        for (const [g, types] of [...newPoints.entries()].sort((a, b) => a[0] - b[0])) {
+          this.onMessage('提醒已到点（免打扰中，未弹窗）');
+          this.onFrozenDue(types, g);
+        }
       }
       return;
     }

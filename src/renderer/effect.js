@@ -4,7 +4,8 @@
  * 五个场景各有独立 Canvas 动效：上班 / 护眼 / 补水 / 久坐 / 下班。
  * 形态：整屏半透明蒙层（桌面仍可见），左侧玻璃文案板 + 右侧主图形，
  * 环境光、横向扫光与漂浮粒子横跨整屏，读作“全屏动效”而不是一张纯色海报。
- * 多类型提醒按段轮播，总时长固定约 6 秒；自动结束、点击/ESC 跳过、空格完成打卡。
+ * 多类型提醒按段轮播，总时长固定约 6 秒；自动结束，或仅由键盘关闭（ESC 跳过、空格/回车完成打卡）。
+ * 关闭输入只检测键盘，不注册任何鼠标/指针监听：鼠标点击、移动、滚轮都不会关闭动画。
  * 注意：局部别名用 `api`，不可与 contextBridge 暴露的全局 `effectAPI` 同名。 */
 const api = window.effectAPI;
 const $ = s => document.querySelector(s);
@@ -990,8 +991,9 @@ function render(p) {
 api.onPayload(render);
 api.getPayload().then(render).catch(() => {});
 
-// 点击任意处 = 跳过；空格/回车 = 完成打卡；ESC = 跳过
-document.addEventListener('click', () => finish('skip'));
+// 关闭只检测键盘：ESC = 跳过；空格/回车 = 完成打卡。
+// 刻意不注册 click / mousedown / mousemove / wheel 等鼠标监听，
+// 避免误触（例如习惯性点一下桌面）就把 6 秒动画提前关掉。
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { e.preventDefault(); finish('skip'); }
   else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); finish('complete'); }
